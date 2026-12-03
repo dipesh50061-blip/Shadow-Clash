@@ -1,0 +1,6 @@
+{
+  "name": "Shadow Clash — AI Fighting Arena",
+  "description": "A 3D martial arts fighting game featuring two stylized fighters inspired by reference portraits, fluid combo combat, cinematic arena lighting, and an adaptive AI combat opponent.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
