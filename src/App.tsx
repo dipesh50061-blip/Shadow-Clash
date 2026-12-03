@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AITestingPanel } from './components/AITestingPanel';
 import { GameHUD } from './components/GameHUD';
 import { GameMenus } from './components/GameMenus';
 import { ShadowClashEngine } from './game/engine';
@@ -21,6 +22,7 @@ const INITIAL_HUD: GameHudSnapshot = {
     stamina: 100,
     maxStamina: 100,
     meter: 25,
+    specialCooldown: 0,
     comboCount: 0,
     lastMoveLabel: '',
     isBlocking: false,
@@ -33,6 +35,7 @@ const INITIAL_HUD: GameHudSnapshot = {
     stamina: 100,
     maxStamina: 100,
     meter: 25,
+    specialCooldown: 0,
     comboCount: 0,
     lastMoveLabel: '',
     isBlocking: false,
@@ -40,10 +43,37 @@ const INITIAL_HUD: GameHudSnapshot = {
     move: 'idle',
   },
   aiStrategyLabel: 'Ready',
+  aiTelemetry: {
+    adaptationLevel: 0,
+    adaptationPhaseLabel: 'R1 · Observing',
+    detectedPatternLabel: 'Gathering Data',
+    preferredDistance: 2.1,
+    avgAttackInterval: 1.25,
+    playerBlockRatePct: 0,
+    playerDodgeCount: 0,
+    playerSuccessRatePct: 0,
+    successfulPlayerAttacks: 0,
+    totalPlayerAttacks: 0,
+    aiBlockPct: 0,
+    aiDodgePct: 0,
+    aiCounterPct: 0,
+    attackDistribution: [
+      { category: 'Light', count: 0, pct: 0 },
+      { category: 'Heavy', count: 0, pct: 0 },
+      { category: 'Low Kick', count: 0, pct: 0 },
+      { category: 'Grab', count: 0, pct: 0 },
+      { category: 'Special', count: 0, pct: 0 },
+    ],
+    recentDecisions: [],
+  },
+  matchHistory: [],
   stats: {
     hitsLanded: 0,
     maxCombo: 0,
     countersLanded: 0,
+    perfectBlocks: 0,
+    punishesLanded: 0,
+    grabsLanded: 0,
     blocksSuccess: 0,
     damageDealt: 0,
   },
@@ -55,6 +85,7 @@ export default function App() {
   const engineRef = useRef<ShadowClashEngine | null>(null);
   const [hud, setHud] = useState<GameHudSnapshot>(INITIAL_HUD);
   const [webglError, setWebglError] = useState<string | null>(null);
+  const [showAiLab, setShowAiLab] = useState(false);
 
   useEffect(() => {
     const container = canvasMountRef.current;
@@ -109,8 +140,20 @@ export default function App() {
     engineRef.current?.triggerPlayerAction(action);
   }, []);
 
+  const handleMove = useCallback((x: number, z: number) => {
+    engineRef.current?.setVirtualMove(x, z);
+  }, []);
+
   const handleBlockHold = useCallback((held: boolean) => {
     engineRef.current?.setVirtualBlock(held);
+  }, []);
+
+  const handleToggleAiLab = useCallback(() => {
+    setShowAiLab((prev) => !prev);
+  }, []);
+
+  const handleClearMatchHistory = useCallback(() => {
+    engineRef.current?.clearMatchHistory();
   }, []);
 
   const showFightingHud = hud.phase !== 'menu';
@@ -134,10 +177,13 @@ export default function App() {
       {showFightingHud && (
         <GameHUD
           hud={hud}
+          showAiLab={showAiLab}
+          onMove={handleMove}
           onAction={handleAction}
           onBlockHold={handleBlockHold}
           onPause={handlePause}
           onToggleMute={handleToggleMute}
+          onToggleAiLab={handleToggleAiLab}
         />
       )}
 
@@ -149,7 +195,16 @@ export default function App() {
         onRestart={handleRestart}
         onMainMenu={handleMainMenu}
         onToggleMute={handleToggleMute}
+        onOpenAiLab={() => setShowAiLab(true)}
       />
+
+      {showAiLab && (
+        <AITestingPanel
+          hud={hud}
+          onClose={() => setShowAiLab(false)}
+          onClearHistory={handleClearMatchHistory}
+        />
+      )}
     </main>
   );
 }

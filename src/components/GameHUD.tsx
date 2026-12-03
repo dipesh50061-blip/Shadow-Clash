@@ -1,25 +1,32 @@
 import React from 'react';
-import { Pause, Shield, Volume2, VolumeX, Zap } from 'lucide-react';
+import { Brain, Flame, Hand, Pause, Shield, Swords, Volume2, VolumeX, Zap } from 'lucide-react';
 import { AttackKind, GameHudSnapshot } from '../game/types';
+import { VirtualJoystick } from './VirtualJoystick';
 
 interface GameHUDProps {
   hud: GameHudSnapshot;
+  showAiLab: boolean;
+  onMove: (x: number, z: number) => void;
   onAction: (action: 'jump' | 'dodge' | 'block' | AttackKind) => void;
   onBlockHold: (held: boolean) => void;
   onPause: () => void;
   onToggleMute: () => void;
+  onToggleAiLab: () => void;
 }
 
 export const GameHUD: React.FC<GameHUDProps> = ({
   hud,
+  showAiLab,
+  onMove,
   onAction,
   onBlockHold,
   onPause,
   onToggleMute,
+  onToggleAiLab,
 }) => {
   const heroHpPct = Math.max(0, Math.min(100, (hud.hero.health / hud.hero.maxHealth) * 100));
   const rivalHpPct = Math.max(0, Math.min(100, (hud.rival.health / hud.rival.maxHealth) * 100));
-  const specialReady = hud.hero.meter >= 45;
+  const specialReady = hud.hero.meter >= 45 && hud.hero.specialCooldown <= 0;
   const finisherReady =
     hud.hero.meter >= 85 || (hud.rival.health <= 30 && hud.hero.meter >= 50);
 
@@ -90,8 +97,8 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
 
         {/* Center Round Timer + Utility Buttons */}
-        <div className="pointer-events-auto flex shrink-0 flex-col items-center">
-          <div className="flex items-center gap-2 rounded-md border border-white/15 bg-[#0b0f18]/90 px-4 py-1.5">
+        <div className="pointer-events-auto flex shrink-0 flex-col items-center gap-1.5">
+          <div className="flex items-center gap-2 rounded-md border border-white/15 bg-[#0b0f18]/90 px-3.5 py-1.5">
             <button
               type="button"
               onClick={onToggleMute}
@@ -109,6 +116,19 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 {String(hud.roundTimer).padStart(2, '0')}
               </span>
             </div>
+
+            <button
+              type="button"
+              onClick={onToggleAiLab}
+              title="Toggle AI Testing Mode"
+              className={`rounded p-1 transition-colors focus-visible:outline-2 focus-visible:outline-cyan-400 ${
+                showAiLab
+                  ? 'bg-cyan-500/25 text-cyan-300'
+                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              <Brain className="h-4 w-4" />
+            </button>
 
             <button
               type="button"
@@ -151,7 +171,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             </div>
           </div>
 
-          {/* Health Bar (Right-to-Left fill for classic fighting game symmetry) */}
+          {/* Health Bar (Right-to-Left fill) */}
           <div className="flex h-4 w-full justify-end overflow-hidden rounded-sm border border-white/15 bg-[#0c1018]">
             <div
               className="h-full bg-gradient-to-l from-red-600 via-red-500 to-orange-400 transition-[width] duration-150 ease-out"
@@ -177,13 +197,23 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               />
             </div>
           </div>
+
+          {/* Persistent AI Adaptation Indicator */}
+          <div className="mt-1 flex items-center justify-end gap-2 text-[11px] text-slate-300">
+            <span className="rounded border border-cyan-500/25 bg-[#0a111d]/90 px-2 py-0.5 font-medium text-cyan-300">
+              AI Adapt <span className="font-mono-num font-bold">{hud.aiTelemetry.adaptationLevel}%</span>
+              <span className="hidden text-slate-400 sm:inline">
+                {' '}· {hud.aiTelemetry.detectedPatternLabel}
+              </span>
+            </span>
+          </div>
         </div>
       </div>
 
       {/* Mid-Screen Floating Combo Counters & Match Callout */}
       <div className="relative flex flex-1 items-center justify-between px-2 md:px-8">
         {/* Hero Combo */}
-        <div className="w-44">
+        <div className="w-48">
           {hud.hero.comboCount >= 2 && (
             <div className="inline-block rounded-md border border-sky-400/30 bg-[#0b101b]/90 px-3.5 py-2">
               <div className="font-display text-3xl leading-none font-bold text-amber-400">
@@ -194,17 +224,20 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   {hud.hero.lastMoveLabel}
                 </div>
               )}
+              <div className="mt-1 text-[10px] font-semibold text-amber-300">
+                Heavy / Roundhouse → Cyclone Finisher
+              </div>
             </div>
           )}
           {hud.hero.canCounter && (
             <div className="mt-2 inline-flex items-center gap-1.5 rounded border border-cyan-400/50 bg-[#081b26]/95 px-2.5 py-1 text-xs font-bold text-cyan-300">
               <Zap className="h-3.5 w-3.5" />
-              Counter Ready — Attack Now
+              Counter Window Ready
             </div>
           )}
         </div>
 
-        {/* Center Callout (ROUND 1 / FIGHT! / K.O.!) */}
+        {/* Center Callout */}
         <div className="text-center">
           {hud.calloutText && (
             <div
@@ -224,7 +257,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
 
         {/* Rival Combo */}
-        <div className="w-44 text-right">
+        <div className="w-48 text-right">
           {hud.rival.comboCount >= 2 && (
             <div className="inline-block rounded-md border border-red-500/30 bg-[#180c0f]/90 px-3.5 py-2">
               <div className="font-display text-3xl leading-none font-bold text-red-400">
@@ -240,98 +273,160 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       </div>
 
-      {/* Bottom Compact Action Bar (Attack, Defense & Special Indicators) */}
-      <div className="pointer-events-auto mx-auto flex flex-wrap items-center justify-center gap-2 rounded-lg border border-white/12 bg-[#0a0e17]/92 px-3 py-2">
-        {/* Defense Controls */}
-        <div className="flex items-center gap-1.5 border-r border-white/10 pr-2.5">
-          <button
-            type="button"
-            onPointerDown={() => onBlockHold(true)}
-            onPointerUp={() => onBlockHold(false)}
-            onPointerLeave={() => onBlockHold(false)}
-            className={`flex items-center gap-1.5 rounded px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors ${
-              hud.hero.isBlocking
-                ? 'bg-sky-600 text-white'
-                : 'bg-slate-800/90 text-slate-200 hover:bg-slate-700'
-            }`}
-          >
-            <Shield className="h-3.5 w-3.5" />
-            Block <span className="font-mono-num text-[10px] text-slate-400">K</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onAction('dodge')}
-            className="rounded bg-slate-800/90 px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap text-slate-200 transition-colors hover:bg-slate-700"
-          >
-            Dodge <span className="font-mono-num text-[10px] text-slate-400">Shift</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onAction('jump')}
-            className="rounded bg-slate-800/90 px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap text-slate-200 transition-colors hover:bg-slate-700"
-          >
-            Jump <span className="font-mono-num text-[10px] text-slate-400">Space</span>
-          </button>
-        </div>
+      {/* Bottom Twin Control Clusters: Left Joystick | Right Damage & Defense Pad */}
+      <div className="flex items-end justify-between gap-4">
+        {/* Bottom-Left: Analog Movement Joystick */}
+        <VirtualJoystick onMove={onMove} />
 
-        {/* Attack Controls */}
-        <div className="flex items-center gap-1.5 border-r border-white/10 pr-2.5">
-          <button
-            type="button"
-            onClick={() => onAction('light_punch')}
-            className="rounded bg-slate-800/90 px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap text-slate-100 transition-colors hover:bg-sky-700"
-          >
-            Light Punch <span className="font-mono-num text-[10px] text-slate-400">J</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onAction('heavy_punch')}
-            className="rounded bg-slate-800/90 px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap text-slate-100 transition-colors hover:bg-sky-700"
-          >
-            Heavy Punch <span className="font-mono-num text-[10px] text-slate-400">U</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onAction('left_kick')}
-            className="rounded bg-slate-800/90 px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap text-slate-100 transition-colors hover:bg-sky-700"
-          >
-            Low Kick <span className="font-mono-num text-[10px] text-slate-400">L</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onAction('right_kick')}
-            className="rounded bg-slate-800/90 px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap text-slate-100 transition-colors hover:bg-sky-700"
-          >
-            Roundhouse <span className="font-mono-num text-[10px] text-slate-400">I</span>
-          </button>
-        </div>
+        {/* Bottom-Right: Damage-Dealing Attack Buttons & Defense Controls */}
+        <div className="pointer-events-auto flex flex-col items-end gap-2">
+          {/* Grab, Special & Finisher Row */}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onAction('grab')}
+              style={{ touchAction: 'manipulation' }}
+              className="flex min-h-[42px] items-center gap-1.5 rounded-lg border border-emerald-400/45 bg-emerald-800/85 px-3 py-2 text-xs font-bold whitespace-nowrap text-emerald-50 transition-colors hover:bg-emerald-700 active:scale-95"
+            >
+              <Hand className="h-3.5 w-3.5" />
+              <span>Grab</span>
+              <span className="font-mono-num text-[10px] opacity-80">G</span>
+            </button>
 
-        {/* Special & Finisher Indicators */}
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            disabled={!specialReady}
-            onClick={() => onAction('special')}
-            className={`rounded px-3 py-1.5 text-xs font-bold whitespace-nowrap transition-colors ${
-              specialReady
-                ? 'bg-cyan-600 text-white hover:bg-cyan-500'
-                : 'cursor-not-allowed bg-slate-900 text-slate-500'
-            }`}
-          >
-            Special <span className="font-mono-num text-[10px] opacity-80">E</span>
-          </button>
-          <button
-            type="button"
-            disabled={!finisherReady}
-            onClick={() => onAction('finisher')}
-            className={`rounded px-3 py-1.5 text-xs font-bold whitespace-nowrap transition-colors ${
-              finisherReady
-                ? 'bg-amber-500 text-slate-950 hover:bg-amber-400'
-                : 'cursor-not-allowed bg-slate-900 text-slate-500'
-            }`}
-          >
-            Finisher <span className="font-mono-num text-[10px] opacity-80">R</span>
-          </button>
+            <button
+              type="button"
+              disabled={!specialReady}
+              onClick={() => onAction('special')}
+              style={{ touchAction: 'manipulation' }}
+              className={`flex min-h-[42px] items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-bold whitespace-nowrap transition-colors ${
+                specialReady
+                  ? 'border-cyan-400/60 bg-cyan-600 text-white hover:bg-cyan-500 active:scale-95'
+                  : 'cursor-not-allowed border-white/10 bg-[#0b1019]/85 text-slate-500'
+              }`}
+            >
+              <Zap className="h-3.5 w-3.5" />
+              <span>
+                {hud.hero.specialCooldown > 0
+                  ? `Special (${hud.hero.specialCooldown}s)`
+                  : 'Special'}
+              </span>
+              <span className="font-mono-num text-[10px] opacity-80">E</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!finisherReady}
+              onClick={() => onAction('finisher')}
+              style={{ touchAction: 'manipulation' }}
+              className={`flex min-h-[42px] items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-bold whitespace-nowrap transition-colors ${
+                finisherReady
+                  ? 'border-amber-300 bg-amber-500 text-slate-950 hover:bg-amber-400 active:scale-95'
+                  : 'cursor-not-allowed border-white/10 bg-[#0b1019]/85 text-slate-500'
+              }`}
+            >
+              <Flame className="h-3.5 w-3.5" />
+              <span>Finisher</span>
+              <span className="font-mono-num text-[10px] opacity-80">R</span>
+            </button>
+          </div>
+
+          {/* Primary Combat Pad: Defense Left + 2x2 Damage Strikes Right */}
+          <div className="flex items-end gap-1.5 rounded-xl border border-white/12 bg-[#090d16]/90 p-2 md:gap-2.5 md:p-2.5">
+            {/* Defense & Mobility Column */}
+            <div className="flex flex-col gap-1.5 border-r border-white/10 pr-2 md:pr-2.5">
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  onBlockHold(true);
+                }}
+                onPointerUp={() => onBlockHold(false)}
+                onPointerCancel={() => onBlockHold(false)}
+                onPointerLeave={() => onBlockHold(false)}
+                style={{ touchAction: 'none' }}
+                className={`flex min-h-[40px] items-center justify-between gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors md:px-3 ${
+                  hud.hero.isBlocking
+                    ? 'border-sky-400 bg-sky-600 text-white'
+                    : 'border-white/10 bg-slate-800/95 text-slate-200 hover:bg-slate-700'
+                }`}
+              >
+                <span className="flex items-center gap-1.5">
+                  <Shield className="h-3.5 w-3.5" />
+                  Block
+                </span>
+                <span className="font-mono-num hidden text-[10px] text-slate-400 sm:inline">K</span>
+              </button>
+
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onAction('dodge')}
+                  style={{ touchAction: 'manipulation' }}
+                  className="min-h-[40px] rounded-md border border-white/10 bg-slate-800/95 px-2 py-1.5 text-xs font-semibold whitespace-nowrap text-slate-200 transition-colors hover:bg-slate-700 active:scale-95 md:px-2.5"
+                >
+                  Dodge
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAction('jump')}
+                  style={{ touchAction: 'manipulation' }}
+                  className="min-h-[40px] rounded-md border border-white/10 bg-slate-800/95 px-2 py-1.5 text-xs font-semibold whitespace-nowrap text-slate-200 transition-colors hover:bg-slate-700 active:scale-95 md:px-2.5"
+                >
+                  Jump
+                </button>
+              </div>
+            </div>
+
+            {/* 2x2 Damage-Dealing Attack Buttons */}
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => onAction('light_punch')}
+                style={{ touchAction: 'manipulation' }}
+                className={`flex min-h-[44px] items-center justify-between gap-1.5 rounded-md border px-2.5 py-2 text-xs font-bold whitespace-nowrap transition-colors active:scale-95 md:px-3 ${
+                  hud.hero.canCounter
+                    ? 'border-cyan-400 bg-cyan-700 text-white hover:bg-cyan-600'
+                    : 'border-sky-500/30 bg-sky-900/70 text-slate-100 hover:bg-sky-700'
+                }`}
+              >
+                <span className="flex items-center gap-1.5">
+                  <Swords className="h-3.5 w-3.5 text-sky-300" />
+                  Light Punch
+                </span>
+                <span className="font-mono-num hidden text-[10px] text-sky-200/80 sm:inline">J</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onAction('heavy_punch')}
+                style={{ touchAction: 'manipulation' }}
+                className="flex min-h-[44px] items-center justify-between gap-1.5 rounded-md border border-amber-500/35 bg-amber-900/55 px-2.5 py-2 text-xs font-bold whitespace-nowrap text-amber-100 transition-colors hover:bg-amber-700/80 active:scale-95 md:px-3"
+              >
+                <span>Heavy Punch</span>
+                <span className="font-mono-num hidden text-[10px] text-amber-200/80 sm:inline">U</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onAction('left_kick')}
+                style={{ touchAction: 'manipulation' }}
+                className="flex min-h-[44px] items-center justify-between gap-1.5 rounded-md border border-sky-500/30 bg-sky-900/70 px-2.5 py-2 text-xs font-bold whitespace-nowrap text-slate-100 transition-colors hover:bg-sky-700 active:scale-95 md:px-3"
+              >
+                <span>Low Kick</span>
+                <span className="font-mono-num hidden text-[10px] text-sky-200/80 sm:inline">L</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onAction('right_kick')}
+                style={{ touchAction: 'manipulation' }}
+                className="flex min-h-[44px] items-center justify-between gap-1.5 rounded-md border border-red-500/35 bg-red-900/55 px-2.5 py-2 text-xs font-bold whitespace-nowrap text-red-100 transition-colors hover:bg-red-700/80 active:scale-95 md:px-3"
+              >
+                <span>Roundhouse</span>
+                <span className="font-mono-num hidden text-[10px] text-red-200/80 sm:inline">I</span>
+              </button>
+            </div>
+          </div>
         </div>
       </div>
     </div>

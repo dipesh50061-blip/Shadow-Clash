@@ -246,6 +246,26 @@ export class SoundEngine {
     osc.stop(now + 0.11);
   }
 
+  playPerfectBlock() {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain || this.muted) return;
+    const now = ctx.currentTime;
+
+    [880, 1320].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = idx === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.18, now + 0.14);
+      gain.gain.setValueAtTime(0.24 / (idx + 1), now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+      osc.connect(gain);
+      gain.connect(this.masterGain!);
+      osc.start(now);
+      osc.stop(now + 0.19);
+    });
+  }
+
   playDodge() {
     this.playWhoosh(false);
   }
