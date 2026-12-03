@@ -188,6 +188,20 @@ If deploying the frontend and backend separately, configure the frontend API bas
 
 See [walkthrough.md](./walkthrough.md) for the detailed security summary, issues addressed, proof-of-concept verification notes, and remaining deployment risks.
 
+## AI-Assisted Development
+
+Shadow Clash was developed with the assistance of AI-powered development tools.
+
+**AI Tools Used**
+- **Google AI Studio:** AI-assisted development, code generation, debugging, and iteration.
+- **Gemini:** Assistance with development tasks, problem-solving, and implementation ideas.
+
+**Human Contribution**
+
+Project direction, game concept, feature planning, development decisions, testing, integration, and final implementation were guided and reviewed by the developer.
+
+AI tools were used as development assistants, not as replacements for developer decision-making.
+
 ## Contributing
 
 Contributions and issue reports are welcome.
