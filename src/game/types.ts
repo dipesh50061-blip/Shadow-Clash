@@ -74,112 +74,112 @@ export const MOVE_DATA: Record<AttackKind, AttackFrameData> = {
   light_punch: {
     id: 'light_punch',
     label: 'Jab',
-    startup: 0.085,
-    active: 0.09,
-    recovery: 0.16,
+    startup: 0.08,
+    active: 0.095,
+    recovery: 0.155,
     damage: 7,
     chipDamage: 1,
     hitstun: 0.28,
     blockstun: 0.16,
-    knockback: 1.4,
-    range: 1.95,
-    hitAngle: 0.72,
+    knockback: 1.45,
+    range: 1.98,
+    hitAngle: 0.74,
     height: 'high',
     staminaCost: 6,
     meterGain: 7,
     hitstop: 0.032,
-    lungeSpeed: 2.5,
+    lungeSpeed: 2.6,
     isHeavy: false,
     nextCombo: ['light_punch_2', 'heavy_punch', 'left_kick'],
   },
   light_punch_2: {
     id: 'light_punch_2',
     label: 'Cross',
-    startup: 0.085,
+    startup: 0.08,
     active: 0.1,
-    recovery: 0.18,
+    recovery: 0.175,
     damage: 8,
     chipDamage: 1.5,
     hitstun: 0.3,
     blockstun: 0.18,
-    knockback: 1.7,
-    range: 2.05,
-    hitAngle: 0.72,
+    knockback: 1.75,
+    range: 2.08,
+    hitAngle: 0.74,
     height: 'high',
     staminaCost: 7,
     meterGain: 8,
     hitstop: 0.036,
-    lungeSpeed: 2.8,
+    lungeSpeed: 2.9,
     isHeavy: false,
     nextCombo: ['heavy_punch', 'right_kick', 'combo_finisher'],
   },
   heavy_punch: {
     id: 'heavy_punch',
     label: 'Heavy Hook',
-    startup: 0.21,
-    active: 0.12,
-    recovery: 0.31,
+    startup: 0.2,
+    active: 0.125,
+    recovery: 0.3,
     damage: 16,
     chipDamage: 3.5,
-    hitstun: 0.44,
+    hitstun: 0.45,
     blockstun: 0.26,
-    knockback: 3.6,
-    range: 2.15,
+    knockback: 3.7,
+    range: 2.18,
     hitAngle: 0.85,
     height: 'mid',
     staminaCost: 14,
     meterGain: 13,
     hitstop: 0.058,
-    lungeSpeed: 4.0,
+    lungeSpeed: 4.1,
     isHeavy: true,
     nextCombo: ['right_kick', 'combo_finisher'],
   },
   left_kick: {
     id: 'left_kick',
     label: 'Low Snap Kick',
-    startup: 0.12,
-    active: 0.11,
-    recovery: 0.22,
+    startup: 0.115,
+    active: 0.115,
+    recovery: 0.215,
     damage: 10,
     chipDamage: 2.5,
-    hitstun: 0.33,
+    hitstun: 0.34,
     blockstun: 0.2,
-    knockback: 2.0,
-    range: 2.25,
+    knockback: 2.05,
+    range: 2.28,
     hitAngle: 0.78,
     height: 'low',
     staminaCost: 10,
     meterGain: 9,
     hitstop: 0.04,
-    lungeSpeed: 2.5,
+    lungeSpeed: 2.6,
     isHeavy: false,
     nextCombo: ['right_kick', 'heavy_punch', 'combo_finisher'],
   },
   right_kick: {
     id: 'right_kick',
     label: 'Roundhouse Kick',
-    startup: 0.21,
-    active: 0.13,
-    recovery: 0.34,
+    startup: 0.2,
+    active: 0.135,
+    recovery: 0.33,
     damage: 18,
     chipDamage: 4,
-    hitstun: 0.5,
+    hitstun: 0.52,
     blockstun: 0.28,
-    knockback: 4.6,
-    range: 2.45,
-    hitAngle: 0.95,
+    knockback: 4.7,
+    range: 2.48,
+    hitAngle: 0.96,
     height: 'high',
     staminaCost: 16,
     meterGain: 15,
     hitstop: 0.068,
-    lungeSpeed: 4.2,
+    lungeSpeed: 4.3,
     isHeavy: true,
     nextCombo: ['combo_finisher'],
   },
   jump_kick: {
     id: 'jump_kick',
     label: 'Flying Kick',
-    startup: 0.12,
+    startup: 0.115,
     active: 0.22,
     recovery: 0.2,
     damage: 15,
@@ -199,15 +199,15 @@ export const MOVE_DATA: Record<AttackKind, AttackFrameData> = {
   grab: {
     id: 'grab',
     label: 'Shoulder Throw',
-    startup: 0.14,
-    active: 0.12,
-    recovery: 0.36,
+    startup: 0.135,
+    active: 0.125,
+    recovery: 0.35,
     damage: 15,
     chipDamage: 15,
     hitstun: 0.58,
     blockstun: 0,
     knockback: 5.8,
-    range: 1.62,
+    range: 1.65,
     hitAngle: 0.88,
     height: 'mid',
     staminaCost: 14,
@@ -221,9 +221,9 @@ export const MOVE_DATA: Record<AttackKind, AttackFrameData> = {
   combo_finisher: {
     id: 'combo_finisher',
     label: 'Cyclone Finisher',
-    startup: 0.16,
-    active: 0.14,
-    recovery: 0.38,
+    startup: 0.155,
+    active: 0.145,
+    recovery: 0.37,
     damage: 22,
     chipDamage: 5,
     hitstun: 0.62,
@@ -242,61 +242,61 @@ export const MOVE_DATA: Record<AttackKind, AttackFrameData> = {
   counter: {
     id: 'counter',
     label: 'Counter Strike',
-    startup: 0.075,
+    startup: 0.07,
     active: 0.14,
-    recovery: 0.24,
+    recovery: 0.23,
     damage: 20,
     chipDamage: 4,
     hitstun: 0.52,
     blockstun: 0.28,
     knockback: 4.8,
-    range: 2.35,
+    range: 2.38,
     hitAngle: 0.95,
     height: 'mid',
     staminaCost: 10,
     meterGain: 18,
     hitstop: 0.072,
-    lungeSpeed: 5.2,
+    lungeSpeed: 5.4,
     isHeavy: true,
   },
   special: {
     id: 'special',
     label: 'Tempest Flurry',
-    startup: 0.17,
-    active: 0.26,
-    recovery: 0.36,
+    startup: 0.16,
+    active: 0.28,
+    recovery: 0.34,
     damage: 26,
     chipDamage: 6,
-    hitstun: 0.62,
+    hitstun: 0.64,
     blockstun: 0.32,
-    knockback: 5.6,
-    range: 2.75,
-    hitAngle: 1.0,
+    knockback: 5.8,
+    range: 2.8,
+    hitAngle: 1.02,
     height: 'mid',
     staminaCost: 22,
     meterGain: 0,
-    hitstop: 0.078,
-    lungeSpeed: 6.4,
+    hitstop: 0.08,
+    lungeSpeed: 6.6,
     isHeavy: true,
   },
   finisher: {
     id: 'finisher',
     label: 'Shadow Dragon Finisher',
-    startup: 0.3,
-    active: 0.24,
-    recovery: 0.48,
+    startup: 0.28,
+    active: 0.26,
+    recovery: 0.46,
     damage: 40,
     chipDamage: 10,
-    hitstun: 0.85,
+    hitstun: 0.86,
     blockstun: 0.4,
-    knockback: 7.5,
-    range: 3.1,
-    hitAngle: 1.1,
+    knockback: 7.8,
+    range: 3.15,
+    hitAngle: 1.12,
     height: 'mid',
     staminaCost: 25,
     meterGain: 0,
     hitstop: 0.095,
-    lungeSpeed: 7.6,
+    lungeSpeed: 7.8,
     isHeavy: true,
     causesKnockdown: true,
   },
@@ -337,13 +337,44 @@ export interface AIDecisionLogEntry {
   timestamp: number;
   round: number;
   decision: string;
+  previousDecision: string;
   reason: string;
 }
 
+export interface RoundStrategySnapshot {
+  round: number;
+  phaseLabel: string;
+  adaptationPct: number;
+  primaryStrategy: string;
+  detectedPattern: string;
+  blockProbPct: number;
+  dodgeProbPct: number;
+  counterProbPct: number;
+}
+
+export interface AdaptationBreakdown {
+  sampleCoveragePct: number;
+  patternStrengthPct: number;
+  roundMaturityPct: number;
+  formulaNote: string;
+}
+
+export interface BeforeAfterMetrics {
+  baselineBlockProbPct: number;
+  currentBlockProbPct: number;
+  baselineDodgeProbPct: number;
+  currentDodgeProbPct: number;
+  baselineCounterProbPct: number;
+  currentCounterProbPct: number;
+}
+
 export interface AITestingTelemetry {
-  adaptationLevel: number; // 0..100
+  adaptationLevel: number; // 0..100 (never fabricated; 0 when no samples)
   adaptationPhaseLabel: string;
+  adaptationBreakdown: AdaptationBreakdown;
   detectedPatternLabel: string;
+  topSequenceLabel: string;
+  sequenceRepeatCount: number;
   preferredDistance: number;
   avgAttackInterval: number;
   playerBlockRatePct: number;
@@ -351,11 +382,44 @@ export interface AITestingTelemetry {
   playerSuccessRatePct: number;
   successfulPlayerAttacks: number;
   totalPlayerAttacks: number;
-  aiBlockPct: number;
-  aiDodgePct: number;
-  aiCounterPct: number;
+  // AI defense & counter rates (attempted + actual outcome success)
+  aiIncomingThreats: number;
+  aiBlocksPerformed: number;
+  aiBlocksSucceeded: number;
+  aiBlocksFailed: number;
+  aiBlockAttemptPct: number;
+  aiBlockSuccessPct: number;
+  aiDodgesPerformed: number;
+  aiDodgesSucceeded: number;
+  aiDodgeAttemptPct: number;
+  aiDodgeSuccessPct: number;
+  aiCountersExecuted: number;
+  aiCountersLanded: number;
+  aiCounterAttemptPct: number;
+  aiCounterSuccessPct: number;
+  beforeAfter: BeforeAfterMetrics;
+  roundStrategies: RoundStrategySnapshot[];
   attackDistribution: AttackDistributionEntry[];
   recentDecisions: AIDecisionLogEntry[];
+}
+
+export interface AIComparisonTestResult {
+  testId: 'A' | 'B' | 'C';
+  title: string;
+  inputSummary: string;
+  difficulty: Difficulty;
+  adaptationLevel: number;
+  detectedPattern: string;
+  topSequence: string;
+  beforeBlockProbPct: number;
+  afterBlockProbPct: number;
+  beforeDodgeProbPct: number;
+  afterDodgeProbPct: number;
+  blockAttemptPct: number;
+  dodgeAttemptPct: number;
+  interruptCount: number;
+  counterExecCount: number;
+  primaryShiftNote: string;
 }
 
 export interface MatchComparisonRecord {
@@ -364,9 +428,9 @@ export interface MatchComparisonRecord {
   winner: FighterId | 'draw';
   score: string;
   adaptationLevel: number;
-  aiBlockPct: number;
-  aiDodgePct: number;
-  aiCounterPct: number;
+  aiBlockSuccessPct: number;
+  aiDodgeSuccessPct: number;
+  aiCounterSuccessPct: number;
   playerSuccessRatePct: number;
 }
 

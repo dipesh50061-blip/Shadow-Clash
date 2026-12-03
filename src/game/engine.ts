@@ -336,6 +336,9 @@ export class ShadowClashEngine {
 
   public setDifficulty(diff: Difficulty) {
     this.difficulty = diff;
+    if (this.phase === 'menu') {
+      this.ai.resetMatch(diff);
+    }
     this.emitHud();
   }
 
@@ -375,7 +378,7 @@ export class ShadowClashEngine {
       blocksSuccess: 0,
       damageDealt: 0,
     };
-    this.ai.resetMatch();
+    this.ai.resetMatch(this.difficulty);
     this.setupRound(1);
     this.sound.startMusic();
   }
@@ -497,7 +500,17 @@ export class ShadowClashEngine {
     target: FighterRuntime,
     action: 'jump' | 'dodge' | AttackKind
   ) {
-    if (this.isBusyNonCombo(actor)) return;
+    // Allow responsive dodge out of blockstun or late attack recovery
+    const canDodgeCancel =
+      action === 'dodge' &&
+      (actor.move === 'blockstun' ||
+        (this.isAttackMove(actor.move) &&
+          actor.moveTime >=
+            MOVE_DATA[actor.move].startup +
+              MOVE_DATA[actor.move].active +
+              MOVE_DATA[actor.move].recovery * 0.42));
+
+    if (this.isBusyNonCombo(actor) && !canDodgeCancel) return;
 
     // Jump
     if (action === 'jump') {
@@ -513,15 +526,16 @@ export class ShadowClashEngine {
       return;
     }
 
-    // Dodge / Sidestep
+    // Dodge / Sidestep with responsive timing & i-frames
     if (action === 'dodge') {
-      if (actor.y <= 0.05 && actor.stamina >= 14 && actor.move !== 'dodge') {
-        actor.stamina -= 14;
+      if (actor.y <= 0.05 && actor.stamina >= 13 && actor.move !== 'dodge') {
+        actor.stamina -= 13;
         actor.move = 'dodge';
         actor.moveTime = 0;
         actor.moveDuration = 0.34;
-        actor.dodgeIframes = 0.28;
+        actor.dodgeIframes = 0.3;
         actor.isBlocking = false;
+        actor.blockHoldDuration = 0;
         actor.bufferedAttack = null;
 
         const toTargetX = target.x - actor.x;
@@ -530,11 +544,11 @@ export class ShadowClashEngine {
         const nx = toTargetX / dist;
         const nz = toTargetZ / dist;
         const side = Math.random() > 0.5 ? 1 : -1;
-        actor.vx = (-nz * side * 0.75 - nx * 0.45) * 9.5;
-        actor.vz = (nx * side * 0.75 - nz * 0.45) * 9.5;
+        actor.vx = (-nz * side * 0.78 - nx * 0.46) * 9.8;
+        actor.vz = (nx * side * 0.78 - nz * 0.46) * 9.8;
 
-        if (this.isAttackMove(target.move) && dist < 3.0) {
-          actor.canCounterTimer = 0.62;
+        if (this.isAttackMove(target.move) && dist < 3.1) {
+          actor.canCounterTimer = 0.65;
         }
         this.vfx.spawnDustPuff(actor.x, actor.z, 9);
         this.sound.playDodge();
@@ -671,6 +685,9 @@ export class ShadowClashEngine {
       attacker.hitApplied = true;
       if (attacker.id === 'hero') {
         this.ai.recordPlayerAttackOutcome('dodged');
+        this.ai.recordDefenseOutcome('dodge', true);
+      } else {
+        this.setCallout('EVADED!', 'cyan', 0.55);
       }
       return;
     }
@@ -691,18 +708,19 @@ export class ShadowClashEngine {
     if (blocked) {
       if (attacker.id === 'hero') {
         this.ai.recordPlayerAttackOutcome('blocked');
+        this.ai.recordDefenseOutcome('block', true);
       }
 
-      const isPerfectBlock = defender.blockHoldDuration <= 0.18;
+      const isPerfectBlock = defender.blockHoldDuration <= 0.2;
       if (isPerfectBlock) {
         defender.move = 'blockstun';
         defender.moveTime = 0;
         defender.moveDuration = Math.max(0.1, frame.blockstun - 0.04);
-        defender.canCounterTimer = 0.78;
+        defender.canCounterTimer = 0.8;
         defender.vx = dirX * frame.knockback * 0.35;
         defender.vz = dirZ * frame.knockback * 0.35;
         defender.meter = Math.min(100, defender.meter + 16);
-        attacker.moveDuration += 0.14; // Attacker suffers extra recoil recovery on Perfect Block
+        attacker.moveDuration += 0.14;
 
         if (defender.id === 'hero') {
           this.stats.blocksSuccess++;
@@ -742,6 +760,11 @@ export class ShadowClashEngine {
     // Clean Hit!
     if (attacker.id === 'hero') {
       this.ai.recordPlayerAttackOutcome('hit');
+      if (frame.breaksBlock && defender.isBlocking) {
+        this.ai.recordDefenseOutcome('guard_broken', false);
+      }
+    } else if (attacker.move === 'counter') {
+      this.ai.recordCounterOutcome(true);
     }
 
     // Detect Punish Attack (landing during opponent's recovery frames)
@@ -863,9 +886,9 @@ export class ShadowClashEngine {
         winner: this.winner,
         score: `${this.heroRoundsWon} - ${this.rivalRoundsWon}`,
         adaptationLevel: telemetry.adaptationLevel,
-        aiBlockPct: telemetry.aiBlockPct,
-        aiDodgePct: telemetry.aiDodgePct,
-        aiCounterPct: telemetry.aiCounterPct,
+        aiBlockSuccessPct: telemetry.aiBlockSuccessPct,
+        aiDodgeSuccessPct: telemetry.aiDodgeSuccessPct,
+        aiCounterSuccessPct: telemetry.aiCounterSuccessPct,
         playerSuccessRatePct: telemetry.playerSuccessRatePct,
       };
       this.matchHistory = [entry, ...this.matchHistory].slice(0, 10);
@@ -937,7 +960,21 @@ export class ShadowClashEngine {
       f.moveDuration = 0.4;
     }
 
-    const freeToMove = f.move === 'idle' || f.move === 'walk' || f.move === 'block' || f.move === 'jump';
+    // Responsive blocking: allow canceling late attack recovery straight into guard
+    const inLateRecovery =
+      this.isAttackMove(f.move) &&
+      f.moveTime >=
+        MOVE_DATA[f.move].startup +
+          MOVE_DATA[f.move].active +
+          MOVE_DATA[f.move].recovery * 0.52;
+
+    const freeToMove =
+      f.move === 'idle' ||
+      f.move === 'walk' ||
+      f.move === 'block' ||
+      f.move === 'jump' ||
+      (wantBlock && inLateRecovery);
+
     if (freeToMove) {
       const dx = other.x - f.x;
       const dz = other.z - f.z;
@@ -945,7 +982,7 @@ export class ShadowClashEngine {
       let diff = targetYaw - f.facingYaw;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
-      f.facingYaw += diff * (1 - Math.exp(-14 * dt));
+      f.facingYaw += diff * (1 - Math.exp(-16 * dt));
 
       if (wantBlock && f.y <= 0.05) {
         if (!f.isBlocking) {
@@ -955,25 +992,25 @@ export class ShadowClashEngine {
         }
         f.isBlocking = true;
         f.move = 'block';
-        f.vx *= Math.exp(-14 * dt);
-        f.vz *= Math.exp(-14 * dt);
+        f.vx *= Math.exp(-16 * dt);
+        f.vz *= Math.exp(-16 * dt);
       } else {
         f.isBlocking = false;
         f.blockHoldDuration = 0;
         const mag = Math.hypot(moveX, moveZ);
         if (mag > 0.05) {
-          const speed = 4.35;
+          const speed = 4.6;
           const nx = moveX / Math.max(1, mag);
           const nz = moveZ / Math.max(1, mag);
-          f.vx = THREE.MathUtils.damp(f.vx, nx * speed, 14, dt);
-          f.vz = THREE.MathUtils.damp(f.vz, nz * speed, 14, dt);
+          f.vx = THREE.MathUtils.damp(f.vx, nx * speed, 18, dt);
+          f.vz = THREE.MathUtils.damp(f.vz, nz * speed, 18, dt);
           if (f.y <= 0.05) {
             f.move = 'walk';
-            f.walkCycle += dt * 11.5;
+            f.walkCycle += dt * 12.2;
           }
         } else {
-          f.vx = THREE.MathUtils.damp(f.vx, 0, 14, dt);
-          f.vz = THREE.MathUtils.damp(f.vz, 0, 14, dt);
+          f.vx = THREE.MathUtils.damp(f.vx, 0, 18, dt);
+          f.vz = THREE.MathUtils.damp(f.vz, 0, 18, dt);
           if (f.y <= 0.05) {
             f.move = 'idle';
           }
@@ -1262,6 +1299,14 @@ export class ShadowClashEngine {
 
     this.syncTransforms();
 
+    const computeForwardSign = (f: FighterRuntime) => {
+      const sp = Math.hypot(f.vx, f.vz);
+      if (sp < 0.25) return 1;
+      const fwdX = Math.sin(f.facingYaw);
+      const fwdZ = Math.cos(f.facingYaw);
+      return (f.vx * fwdX + f.vz * fwdZ) / sp;
+    };
+
     updateFighterPose(
       this.hero.rig,
       {
@@ -1269,8 +1314,8 @@ export class ShadowClashEngine {
         moveTime: this.hero.moveTime,
         moveDuration: this.hero.moveDuration,
         walkCycle: this.hero.walkCycle,
-        moveSpeedNorm: Math.min(1, Math.hypot(this.hero.vx, this.hero.vz) / 4.2),
-        facingForwardSign: 1,
+        moveSpeedNorm: Math.min(1, Math.hypot(this.hero.vx, this.hero.vz) / 4.4),
+        facingForwardSign: computeForwardSign(this.hero),
         isAirborne: this.hero.y > 0.05,
         hitFlash: this.hero.hitFlash,
         specialAura: this.hero.specialAura,
@@ -1286,8 +1331,8 @@ export class ShadowClashEngine {
         moveTime: this.rival.moveTime,
         moveDuration: this.rival.moveDuration,
         walkCycle: this.rival.walkCycle,
-        moveSpeedNorm: Math.min(1, Math.hypot(this.rival.vx, this.rival.vz) / 4.2),
-        facingForwardSign: 1,
+        moveSpeedNorm: Math.min(1, Math.hypot(this.rival.vx, this.rival.vz) / 4.4),
+        facingForwardSign: computeForwardSign(this.rival),
         isAirborne: this.rival.y > 0.05,
         hitFlash: this.rival.hitFlash,
         specialAura: this.rival.specialAura,

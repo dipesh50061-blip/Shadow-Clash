@@ -1,4 +1,5 @@
 import {
+  AdaptationBreakdown,
   AIDecisionLogEntry,
   AITestingTelemetry,
   AttackDistributionEntry,
@@ -6,6 +7,7 @@ import {
   Difficulty,
   MOVE_DATA,
   MoveType,
+  RoundStrategySnapshot,
 } from './types';
 
 export type AIState =
@@ -58,10 +60,10 @@ interface DifficultyProfile {
   comboDepth: number;
   aggressionBase: number;
   whiffPunishBase: number;
-  adaptAuthority: number; // How strongly data shifts decisions
+  adaptAuthority: number;
 }
 
-const PROFILES: Record<Difficulty, DifficultyProfile> = {
+export const AI_DIFFICULTY_PROFILES: Record<Difficulty, DifficultyProfile> = {
   easy: {
     thinkInterval: 0.4,
     baseBlock: 0.14,
@@ -119,6 +121,7 @@ export class AdaptiveFighterAI {
   private comboQueue: AttackKind[] = [];
   private lastAttackUsed: AttackKind | null = null;
   private lastDefenseUsed: 'block' | 'dodge' = 'block';
+  private lastDifficulty: Difficulty = 'medium';
 
   // Persistent Match Memory (Retained across Round 1 -> Round 2 -> Round 3!)
   private recentAttacks: PlayerAttackRecord[] = [];
@@ -132,14 +135,26 @@ export class AdaptiveFighterAI {
   private lastAttackTimestamp = -1;
   private attackIntervals: number[] = [];
 
-  // AI Performance Metrics
+  // Measurable AI Defense & Counter Metrics (Attempted vs Actual Outcomes)
   private aiIncomingThreats = 0;
   private aiBlocksPerformed = 0;
+  private aiBlocksSucceeded = 0;
+  private aiBlocksFailed = 0;
   private aiDodgesPerformed = 0;
+  private aiDodgesSucceeded = 0;
+  private aiInterruptsPerformed = 0;
   private aiCounterOpportunities = 0;
   private aiCountersExecuted = 0;
+  private aiCountersLanded = 0;
+
+  // Live computed decision probabilities (for measurable before-vs-after display)
+  private lastEffectiveBlockProb = 0.34;
+  private lastEffectiveDodgeProb = 0.22;
+  private lastEffectiveCounterProb = 0.44;
+  private roundSnapshots = new Map<number, RoundStrategySnapshot>();
 
   private recentDecisions: AIDecisionLogEntry[] = [];
+  private lastDecisionTitle = 'Standby';
   private lastLoggedReason = '';
 
   /**
@@ -148,7 +163,7 @@ export class AdaptiveFighterAI {
    */
   resetRound() {
     this.state = 'approach';
-    this.thinkTimer = 0.22;
+    this.thinkTimer = 0.18;
     this.blockHoldTimer = 0;
     this.comboQueue = [];
     this.lastAttackUsed = null;
@@ -159,8 +174,14 @@ export class AdaptiveFighterAI {
   /**
    * Full match memory reset (called only when starting a brand new match).
    */
-  resetMatch() {
+  resetMatch(difficulty: Difficulty = 'medium') {
     this.resetRound();
+    this.lastDifficulty = difficulty;
+    const p = AI_DIFFICULTY_PROFILES[difficulty];
+    this.lastEffectiveBlockProb = p.baseBlock;
+    this.lastEffectiveDodgeProb = p.baseDodge;
+    this.lastEffectiveCounterProb = p.baseCounter;
+
     this.recentAttacks = [];
     this.totalPlayerAttacks = 0;
     this.successfulPlayerAttacks = 0;
@@ -169,12 +190,21 @@ export class AdaptiveFighterAI {
     this.playerDodgeCount = 0;
     this.lastAttackTimestamp = -1;
     this.attackIntervals = [];
+
     this.aiIncomingThreats = 0;
     this.aiBlocksPerformed = 0;
+    this.aiBlocksSucceeded = 0;
+    this.aiBlocksFailed = 0;
     this.aiDodgesPerformed = 0;
+    this.aiDodgesSucceeded = 0;
+    this.aiInterruptsPerformed = 0;
     this.aiCounterOpportunities = 0;
     this.aiCountersExecuted = 0;
+    this.aiCountersLanded = 0;
+
+    this.roundSnapshots.clear();
     this.recentDecisions = [];
+    this.lastDecisionTitle = 'Standby';
     this.lastLoggedReason = '';
   }
 
@@ -182,19 +212,22 @@ export class AdaptiveFighterAI {
     const key = `${decision}:${reason}`;
     if (key === this.lastLoggedReason) return;
     this.lastLoggedReason = key;
+    const previousDecision = this.lastDecisionTitle;
+    this.lastDecisionTitle = decision;
     this.recentDecisions.unshift({
       timestamp: Number(elapsed.toFixed(1)),
       round,
       decision,
+      previousDecision,
       reason,
     });
-    if (this.recentDecisions.length > 6) {
+    if (this.recentDecisions.length > 8) {
       this.recentDecisions.pop();
     }
   }
 
   /**
-   * Called by the combat engine whenever a player attack resolves (hit, blocked, dodged, or missed).
+   * Records whether a player attack landed, was blocked, dodged, or missed.
    */
   recordPlayerAttackOutcome(outcome: 'hit' | 'blocked' | 'dodged' | 'whiffed') {
     for (let i = this.recentAttacks.length - 1; i >= 0; i--) {
@@ -208,8 +241,30 @@ export class AdaptiveFighterAI {
     }
   }
 
+  /**
+   * Records real AI defense outcomes from the physics/collision engine.
+   */
+  recordDefenseOutcome(type: 'block' | 'dodge' | 'guard_broken', succeeded: boolean) {
+    if (type === 'block') {
+      if (succeeded) this.aiBlocksSucceeded++;
+      else this.aiBlocksFailed++;
+    } else if (type === 'dodge') {
+      if (succeeded) this.aiDodgesSucceeded++;
+    } else if (type === 'guard_broken') {
+      this.aiBlocksFailed++;
+    }
+  }
+
+  /**
+   * Records when an AI counterattack connects cleanly against the player.
+   */
+  recordCounterOutcome(landed: boolean) {
+    if (landed) {
+      this.aiCountersLanded++;
+    }
+  }
+
   private observePlayer(ctx: AIContextInput) {
-    // Sample player blocking & dodging frequency
     this.playerObservationSamples++;
     if (ctx.playerIsBlocking) {
       this.playerBlockSamples++;
@@ -262,14 +317,44 @@ export class AdaptiveFighterAI {
     let specialCount = 0;
     let distSum = 0;
 
-    for (const r of this.recentAttacks) {
+    // Identify repeated 2-hit attack sequences (bigrams)
+    const seqCounts = new Map<string, { count: number; from: AttackKind; to: AttackKind }>();
+
+    for (let i = 0; i < n; i++) {
+      const r = this.recentAttacks[i];
       distSum += r.distance;
       if (r.kind === 'light_punch' || r.kind === 'light_punch_2') lightCount++;
-      else if (r.kind === 'heavy_punch' || r.kind === 'right_kick' || r.kind === 'combo_finisher' || r.kind === 'jump_kick') heavyCount++;
-      else if (r.kind === 'left_kick') lowKickCount++;
+      else if (
+        r.kind === 'heavy_punch' ||
+        r.kind === 'right_kick' ||
+        r.kind === 'combo_finisher' ||
+        r.kind === 'jump_kick'
+      ) {
+        heavyCount++;
+      } else if (r.kind === 'left_kick') lowKickCount++;
       else if (r.kind === 'grab') grabCount++;
       else if (r.kind === 'special' || r.kind === 'finisher') specialCount++;
+
+      if (i > 0) {
+        const prev = this.recentAttacks[i - 1].kind;
+        const key = `${prev}->${r.kind}`;
+        const existing = seqCounts.get(key);
+        if (existing) existing.count++;
+        else seqCounts.set(key, { count: 1, from: prev, to: r.kind });
+      }
     }
+
+    let topSeq: { count: number; from: AttackKind; to: AttackKind } | null = null;
+    for (const entry of seqCounts.values()) {
+      if (!topSeq || entry.count > topSeq.count) {
+        topSeq = entry;
+      }
+    }
+
+    const topSequenceLabel =
+      topSeq && topSeq.count >= 2
+        ? `${MOVE_DATA[topSeq.from].label} → ${MOVE_DATA[topSeq.to].label} (${topSeq.count}×)`
+        : 'No repeated chain yet';
 
     const denom = Math.max(1, n);
     const lightRatio = lightCount / denom;
@@ -287,7 +372,6 @@ export class AdaptiveFighterAI {
       this.playerObservationSamples > 10
         ? this.playerBlockSamples / this.playerObservationSamples
         : 0;
-
     const playerSuccessRate =
       this.totalPlayerAttacks > 0 ? this.successfulPlayerAttacks / this.totalPlayerAttacks : 0;
 
@@ -303,6 +387,9 @@ export class AdaptiveFighterAI {
       lowKickRatio,
       grabRatio,
       specialRatio,
+      topSeq,
+      topSequenceLabel,
+      sequenceRepeatCount: topSeq?.count ?? 0,
       preferredDistance,
       avgAttackInterval,
       playerBlockRate,
@@ -311,23 +398,43 @@ export class AdaptiveFighterAI {
   }
 
   /**
-   * Computes genuine Adaptation Level (0..100%) from recorded sample volume,
-   * pattern clarity, and round progression (R1 observe -> R2 adapt -> R3 exploit).
+   * Computes unfabricated, transparent Adaptation Level (0..100%) from:
+   * 35% Sample Coverage (n / 20), 35% Pattern/Sequence Strength, 30% Round Maturity.
+   * Strictly 0% when zero attacks have been observed!
    */
   private computeAdaptationMetrics(
     stats: ReturnType<AdaptiveFighterAI['getPatternStats']>,
     round: number
-  ): { level: number; phaseLabel: string; patternLabel: string } {
-    const sampleCoverage = Math.min(1, stats.sampleSize / 12);
-    const roundCap = round === 1 ? 0.42 : round === 2 ? 0.78 : 1.0;
+  ): {
+    level: number;
+    phaseLabel: string;
+    patternLabel: string;
+    breakdown: AdaptationBreakdown;
+  } {
+    const sampleCoverage = Math.min(1, stats.sampleSize / 20);
+    const seqStrength = Math.min(1, Math.max(0, (stats.sequenceRepeatCount - 1) / 5));
     const maxTrait = Math.max(
       stats.lightRatio,
       stats.heavyRatio,
       stats.lowKickRatio,
-      stats.playerBlockRate * 1.4
+      stats.playerBlockRate * 1.25,
+      seqStrength
     );
-    const traitClarity = Math.min(1, Math.max(0.2, maxTrait * 1.5));
-    const level = Math.round(sampleCoverage * roundCap * traitClarity * 100);
+    const patternStrength = stats.sampleSize === 0 ? 0 : Math.min(1, maxTrait);
+    const roundMaturity = round === 1 ? 0.35 : round === 2 ? 0.75 : 1.0;
+
+    const sampleCoveragePct = Math.round(sampleCoverage * 100);
+    const patternStrengthPct = Math.round(patternStrength * 100);
+    const roundMaturityPct = stats.sampleSize === 0 ? 0 : Math.round(roundMaturity * 100);
+
+    const level =
+      stats.sampleSize === 0
+        ? 0
+        : Math.round(
+            0.35 * sampleCoveragePct +
+              0.35 * patternStrengthPct +
+              0.3 * roundMaturityPct
+          );
 
     const phaseLabel =
       round === 1
@@ -336,22 +443,60 @@ export class AdaptiveFighterAI {
         ? 'R2 · Adapting'
         : 'R3 · Exploiting';
 
-    let patternLabel = 'Balanced';
-    if (stats.sampleSize < 3 && stats.playerBlockRate < 0.25) {
+    let patternLabel = 'Balanced Mix';
+    const alternatesPunchKick =
+      stats.sampleSize >= 4 &&
+      stats.lightRatio >= 0.25 &&
+      (stats.lowKickRatio + stats.heavyRatio) >= 0.35 &&
+      stats.topSeq !== null &&
+      stats.topSeq.from !== stats.topSeq.to;
+
+    if (stats.sampleSize < 2 && stats.playerBlockRate < 0.22) {
       patternLabel = 'Gathering Data';
     } else if (stats.playerBlockRate >= 0.28) {
-      patternLabel = 'Defensive / High Guard';
-    } else if (stats.lightRatio >= 0.42) {
-      patternLabel = 'Light Punch Rush';
-    } else if (stats.heavyRatio >= 0.35) {
+      patternLabel = 'High Guard / Turtle';
+    } else if (stats.lightRatio >= 0.55) {
+      patternLabel = 'Light Punch Spam';
+    } else if (stats.heavyRatio >= 0.45) {
       patternLabel = 'Heavy Strike Focus';
+    } else if (alternatesPunchKick) {
+      patternLabel = 'Punch–Kick Alternation';
     } else if (stats.lowKickRatio >= 0.3) {
       patternLabel = 'Low Kick Pressure';
     } else if (this.playerDodgeCount >= 4) {
       patternLabel = 'Evasive Footwork';
     }
 
-    return { level, phaseLabel, patternLabel };
+    return {
+      level,
+      phaseLabel,
+      patternLabel,
+      breakdown: {
+        sampleCoveragePct,
+        patternStrengthPct,
+        roundMaturityPct,
+        formulaNote:
+          '0.35×Samples(n/20) + 0.35×Pattern/Seq + 0.30×RoundPhase (0% until strikes observed)',
+      },
+    };
+  }
+
+  private updateRoundStrategySnapshot(
+    round: number,
+    strategy: string,
+    stats: ReturnType<AdaptiveFighterAI['getPatternStats']>
+  ) {
+    const meta = this.computeAdaptationMetrics(stats, round);
+    this.roundSnapshots.set(round, {
+      round,
+      phaseLabel: meta.phaseLabel,
+      adaptationPct: meta.level,
+      primaryStrategy: strategy,
+      detectedPattern: meta.patternLabel,
+      blockProbPct: Math.round(this.lastEffectiveBlockProb * 100),
+      dodgeProbPct: Math.round(this.lastEffectiveDodgeProb * 100),
+      counterProbPct: Math.round(this.lastEffectiveCounterProb * 100),
+    });
   }
 
   private pickVariedOpener(
@@ -360,14 +505,9 @@ export class AdaptiveFighterAI {
     stats: ReturnType<AdaptiveFighterAI['getPatternStats']>,
     adaptWeight: number
   ): AttackKind {
-    // If player blocks frequently, prioritize guard-breaking Grab or Low Snap Kick!
     if (stats.playerBlockRate >= 0.26 * (1.15 - adaptWeight * 0.25)) {
-      if (distance <= 1.68 && this.lastAttackUsed !== 'grab') {
-        return 'grab';
-      }
-      if (distance <= 2.25 && this.lastAttackUsed !== 'left_kick') {
-        return 'left_kick';
-      }
+      if (distance <= 1.68 && this.lastAttackUsed !== 'grab') return 'grab';
+      if (distance <= 2.25 && this.lastAttackUsed !== 'left_kick') return 'left_kick';
     }
 
     const candidates: AttackKind[] = [];
@@ -382,7 +522,6 @@ export class AdaptiveFighterAI {
     const filtered = candidates.filter((c) => c !== this.lastAttackUsed);
     const pool = filtered.length > 0 ? filtered : candidates;
 
-    // Against heavy rushdown/spam, prefer fast checks
     if (stats.avgAttackInterval < 0.85 && pool.includes('light_punch') && Math.random() < 0.5) {
       return 'light_punch';
     }
@@ -401,7 +540,6 @@ export class AdaptiveFighterAI {
     while (chain.length < effectiveDepth) {
       const nextList: AttackKind[] | undefined = MOVE_DATA[cur]?.nextCombo;
       if (!nextList || nextList.length === 0) break;
-      // In Round 2+, prefer combo_finisher at the end of 3+ hit chains
       const finisherOpt = nextList.includes('combo_finisher');
       const pick: AttackKind =
         chain.length >= 2 && finisherOpt && round >= 2
@@ -414,12 +552,31 @@ export class AdaptiveFighterAI {
   }
 
   update(ctx: AIContextInput): AIDecision {
+    this.lastDifficulty = ctx.difficulty;
     this.observePlayer(ctx);
 
-    const profile = PROFILES[ctx.difficulty];
+    const profile = AI_DIFFICULTY_PROFILES[ctx.difficulty];
     const stats = this.getPatternStats();
-    const roundScale = ctx.round === 1 ? 0.35 : ctx.round === 2 ? 0.72 : 1.0;
+    const roundScale = ctx.round === 1 ? 0.35 : ctx.round === 2 ? 0.75 : 1.0;
     const adaptWeight = profile.adaptAuthority * roundScale * Math.min(1, stats.sampleSize / 8);
+
+    // Continuously compute live adapted defensive/counter probabilities from recorded data
+    const seqAnticipationBoost =
+      stats.sequenceRepeatCount >= 2 ? Math.min(0.18, (stats.sequenceRepeatCount - 1) * 0.04) * adaptWeight : 0;
+    const lightBlockBoost = Math.max(0, stats.lightRatio - 0.2) * 0.72 * adaptWeight;
+    const heavyDodgeBoost = Math.max(0, stats.heavyRatio - 0.2) * 0.68 * adaptWeight;
+    const counterBoost =
+      (stats.lightRatio >= 0.4 || stats.heavyRatio >= 0.4 ? 0.24 : 0.1) * adaptWeight;
+
+    this.lastEffectiveBlockProb = Math.min(
+      0.94,
+      profile.baseBlock + lightBlockBoost + seqAnticipationBoost
+    );
+    this.lastEffectiveDodgeProb = Math.min(
+      0.9,
+      profile.baseDodge + heavyDodgeBoost + seqAnticipationBoost * 0.7
+    );
+    this.lastEffectiveCounterProb = Math.min(0.96, profile.baseCounter + counterBoost);
 
     const lowHealthRage = ctx.aiHealthRatio < 0.35;
     const aggression = Math.min(
@@ -435,11 +592,7 @@ export class AdaptiveFighterAI {
     // 1. Counterattack window opened after AI block / perfect block / dodge
     if (ctx.aiCanCounter && !ctx.aiBusy) {
       this.aiCounterOpportunities++;
-      const counterProb = Math.min(
-        0.95,
-        profile.baseCounter + (stats.lightRatio >= 0.4 ? 0.22 * adaptWeight : 0)
-      );
-      if (Math.random() < counterProb) {
+      if (Math.random() < this.lastEffectiveCounterProb) {
         this.aiCountersExecuted++;
         this.state = 'counter_strike';
         this.comboQueue = [];
@@ -450,8 +603,9 @@ export class AdaptiveFighterAI {
           'Counter Strike',
           stats.lightRatio >= 0.4
             ? `Punishing light spam (${Math.round(stats.lightRatio * 100)}%) after guard`
-            : 'Open counter window after defense'
+            : `Countering open frame (${Math.round(this.lastEffectiveCounterProb * 100)}% prob)`
         );
+        this.updateRoundStrategySnapshot(ctx.round, 'Counterstrike', stats);
         return {
           moveX: 0,
           moveZ: 1,
@@ -477,13 +631,21 @@ export class AdaptiveFighterAI {
         playerAtk === 'right_kick' ||
         playerAtk === 'combo_finisher' ||
         playerAtk === 'finisher';
+      const isLow = playerAtk === 'left_kick';
       const isGrab = playerAtk === 'grab';
 
-      // If player winds up a predictable heavy attack and AI has fast startup ready, interrupt or dodge!
-      if (isHeavy && stats.heavyRatio >= 0.3 && adaptWeight > 0.25) {
-        const dodgeBoost = Math.min(0.92, profile.baseDodge + 0.36 * adaptWeight);
-        // Fast jab interrupt if very close and player is early in heavy startup
-        if (ctx.distance <= 1.95 && ctx.playerMoveTime < 0.1 && Math.random() < 0.35 * adaptWeight) {
+      // Sequence prediction: check if previous player attack matches top repeated bigram prefix
+      const prevRecorded =
+        this.recentAttacks.length >= 2
+          ? this.recentAttacks[this.recentAttacks.length - 2].kind
+          : null;
+      const sequenceMatched =
+        Boolean(stats.topSeq && stats.topSeq.count >= 2 && prevRecorded === stats.topSeq.from);
+
+      // If player winds up a predictable heavy attack: interrupt or evade!
+      if (isHeavy && stats.heavyRatio >= 0.28 && adaptWeight > 0.2) {
+        if (ctx.distance <= 1.98 && ctx.playerMoveTime < 0.11 && Math.random() < 0.36 * adaptWeight) {
+          this.aiInterruptsPerformed++;
           this.state = 'interrupt_strike';
           this.lastAttackUsed = 'light_punch';
           this.thinkTimer = profile.thinkInterval;
@@ -491,8 +653,9 @@ export class AdaptiveFighterAI {
             ctx.elapsed,
             ctx.round,
             'Interrupt Jab',
-            `Interrupting predictable heavy (${Math.round(stats.heavyRatio * 100)}% heavy rate)`
+            `Fast check into heavy startup (${Math.round(stats.heavyRatio * 100)}% heavy rate)`
           );
+          this.updateRoundStrategySnapshot(ctx.round, 'Interrupting Heavy', stats);
           return {
             moveX: 0,
             moveZ: 1,
@@ -502,7 +665,7 @@ export class AdaptiveFighterAI {
           };
         }
 
-        if (ctx.aiStamina >= 16 && Math.random() < dodgeBoost) {
+        if (ctx.aiStamina >= 16 && Math.random() < this.lastEffectiveDodgeProb) {
           this.aiDodgesPerformed++;
           this.lastDefenseUsed = 'dodge';
           this.state = 'evade_dodge';
@@ -512,8 +675,9 @@ export class AdaptiveFighterAI {
             ctx.elapsed,
             ctx.round,
             'Evade Dodge',
-            `Evading heavy strike (${Math.round(stats.heavyRatio * 100)}% heavy rate)`
+            `Heavy evasion (${Math.round(stats.heavyRatio * 100)}% heavy rate · ${Math.round(this.lastEffectiveDodgeProb * 100)}% prob)`
           );
+          this.updateRoundStrategySnapshot(ctx.round, 'Read: Evade Heavy', stats);
           return {
             moveX: this.strafeSign,
             moveZ: -0.5,
@@ -524,12 +688,14 @@ export class AdaptiveFighterAI {
         }
       }
 
-      // Against Grabs: Dodge or Jump (blocks fail against grabs!)
-      if (isGrab && ctx.aiStamina >= 15 && Math.random() < profile.baseDodge + 0.35 * adaptWeight) {
+      // Against Grabs: Dodge (blocks fail against grabs!)
+      if (isGrab && ctx.aiStamina >= 15 && Math.random() < Math.min(0.92, this.lastEffectiveDodgeProb + 0.25)) {
         this.aiDodgesPerformed++;
+        this.lastDefenseUsed = 'dodge';
         this.state = 'evade_dodge';
         this.thinkTimer = profile.thinkInterval;
-        this.logDecision(ctx.elapsed, ctx.round, 'Evade Grab', 'Dodging close-range grab attempt');
+        this.logDecision(ctx.elapsed, ctx.round, 'Evade Grab', 'Dodging close-range throw');
+        this.updateRoundStrategySnapshot(ctx.round, 'Evade Grab', stats);
         return {
           moveX: Math.random() > 0.5 ? 1 : -1,
           moveZ: -1,
@@ -539,17 +705,14 @@ export class AdaptiveFighterAI {
         };
       }
 
-      // Against Light Punch frequency: raise block probability & rotate defenses
-      const lightBlockBoost = isLight ? Math.max(0, stats.lightRatio - 0.25) * 0.85 * adaptWeight : 0;
-      const effectiveBlock = Math.min(0.92, profile.baseBlock + lightBlockBoost);
-      const effectiveDodge = Math.min(0.86, profile.baseDodge + (isHeavy ? 0.22 * adaptWeight : 0));
-
-      // Rotate defense if AI blocked consecutively while light spam continues (encourages varied defense)
+      // Rotate defense for alternating Punch-Kick mixups or heavy light-spam
       const preferDodgeForVariety =
-        this.lastDefenseUsed === 'block' && stats.lightRatio >= 0.45 && ctx.aiStamina >= 18;
+        this.lastDefenseUsed === 'block' &&
+        (stats.lightRatio >= 0.45 || (isLow && stats.lowKickRatio >= 0.22)) &&
+        ctx.aiStamina >= 18;
 
       const roll = Math.random();
-      if (preferDodgeForVariety && roll < effectiveDodge * 0.85) {
+      if (preferDodgeForVariety && roll < this.lastEffectiveDodgeProb * 0.85) {
         this.aiDodgesPerformed++;
         this.lastDefenseUsed = 'dodge';
         this.state = 'evade_dodge';
@@ -559,8 +722,11 @@ export class AdaptiveFighterAI {
           ctx.elapsed,
           ctx.round,
           'Varied Sidestep',
-          `Rotating evade against ${Math.round(stats.lightRatio * 100)}% light pressure`
+          sequenceMatched
+            ? `Predicted follow-up in ${stats.topSequenceLabel}`
+            : `Rotating evade (${Math.round(stats.lightRatio * 100)}% light / ${Math.round(stats.lowKickRatio * 100)}% low kick)`
         );
+        this.updateRoundStrategySnapshot(ctx.round, 'Varied Evade', stats);
         return {
           moveX: this.strafeSign,
           moveZ: -0.4,
@@ -570,35 +736,42 @@ export class AdaptiveFighterAI {
         };
       }
 
-      if (roll < effectiveBlock) {
+      if (roll < this.lastEffectiveBlockProb) {
         this.aiBlocksPerformed++;
         this.lastDefenseUsed = 'block';
         this.state = 'guard';
-        // Hold slightly longer if player frequently chains Jab -> Cross
-        this.blockHoldTimer = stats.lightRatio >= 0.42 ? 0.42 : 0.3;
+        this.blockHoldTimer = stats.lightRatio >= 0.42 || sequenceMatched ? 0.42 : 0.3;
         this.thinkTimer = profile.thinkInterval;
         this.logDecision(
           ctx.elapsed,
           ctx.round,
           'Adaptive Block',
-          isLight && stats.lightRatio >= 0.38
-            ? `Light punch frequency ${Math.round(stats.lightRatio * 100)}% (${stats.lightCount}/${stats.sampleSize})`
-            : 'Defensive guard on incoming strike'
+          sequenceMatched
+            ? `Anticipating sequence: ${stats.topSequenceLabel}`
+            : isLight && stats.lightRatio >= 0.35
+            ? `Light rate ${Math.round(stats.lightRatio * 100)}% → Block prob ${Math.round(this.lastEffectiveBlockProb * 100)}%`
+            : `Guard raised (${Math.round(this.lastEffectiveBlockProb * 100)}% prob)`
         );
+        const label = stats.lightRatio >= 0.4 ? 'Read: Guard Lights' : 'Active Guard';
+        this.updateRoundStrategySnapshot(ctx.round, label, stats);
         return {
           moveX: 0,
           moveZ: 0,
           action: 'block',
           holdBlock: true,
-          strategyLabel: stats.lightRatio >= 0.4 ? 'Read: Guard Lights' : 'Active Guard',
+          strategyLabel: label,
         };
-      } else if (ctx.aiStamina >= 16 && roll < effectiveBlock + effectiveDodge * 0.55) {
+      } else if (
+        ctx.aiStamina >= 16 &&
+        roll < this.lastEffectiveBlockProb + this.lastEffectiveDodgeProb * 0.55
+      ) {
         this.aiDodgesPerformed++;
         this.lastDefenseUsed = 'dodge';
         this.state = 'evade_dodge';
         this.strafeSign = Math.random() > 0.5 ? 1 : -1;
         this.thinkTimer = profile.thinkInterval;
-        this.logDecision(ctx.elapsed, ctx.round, 'Evade Dodge', 'Sidestepping attack trajectory');
+        this.logDecision(ctx.elapsed, ctx.round, 'Evade Dodge', 'Sidestepping incoming strike');
+        this.updateRoundStrategySnapshot(ctx.round, 'Evasive Sidestep', stats);
         return {
           moveX: this.strafeSign,
           moveZ: -0.45,
@@ -625,7 +798,7 @@ export class AdaptiveFighterAI {
       }
     }
 
-    // 4. Periodic FSM strategic evaluation driven by memory
+    // 4. Periodic FSM strategic evaluation
     if (this.thinkTimer <= 0) {
       this.thinkTimer = profile.thinkInterval * (0.88 + Math.random() * 0.24);
 
@@ -635,7 +808,7 @@ export class AdaptiveFighterAI {
       } else if (
         ctx.playerInRecovery &&
         ctx.distance < 2.75 &&
-        Math.random() < Math.min(0.95, profile.whiffPunishBase + 0.2 * adaptWeight)
+        Math.random() < Math.min(0.95, profile.whiffPunishBase + 0.22 * adaptWeight)
       ) {
         this.state = 'whiff_punish';
       } else if (
@@ -691,6 +864,7 @@ export class AdaptiveFighterAI {
             'Guard-Break Throw',
             `Player block rate ${Math.round(stats.playerBlockRate * 100)}% — breaking guard`
           );
+          this.updateRoundStrategySnapshot(ctx.round, 'Guard Break Throw', stats);
           return {
             moveX: 0,
             moveZ: 1,
@@ -724,6 +898,7 @@ export class AdaptiveFighterAI {
             useFinisher ? 'Finisher' : 'Special Surge',
             useFinisher ? 'Opponent low HP with full meter' : 'High meter pressure burst'
           );
+          this.updateRoundStrategySnapshot(ctx.round, useFinisher ? 'Shadow Finisher' : 'Special Surge', stats);
           return {
             moveX: 0,
             moveZ: 1,
@@ -748,6 +923,7 @@ export class AdaptiveFighterAI {
             'Whiff Punish',
             'Punishing player attack recovery frames'
           );
+          this.updateRoundStrategySnapshot(ctx.round, 'Whiff Punish', stats);
           return {
             moveX: 0,
             moveZ: 1,
@@ -781,12 +957,14 @@ export class AdaptiveFighterAI {
               `Breaking frequent guard (${Math.round(stats.playerBlockRate * 100)}%)`
             );
           }
+          const strat = lowHealthRage ? 'Fury Assault' : 'Combo Offense';
+          this.updateRoundStrategySnapshot(ctx.round, strat, stats);
           return {
             moveX: 0,
             moveZ: 1,
             action: first,
             holdBlock: false,
-            strategyLabel: lowHealthRage ? 'Fury Assault' : 'Combo Offense',
+            strategyLabel: strat,
           };
         }
         return {
@@ -809,7 +987,6 @@ export class AdaptiveFighterAI {
       }
 
       case 'space_control': {
-        // Adapt ideal spacing based on player's preferred distance & rushdown timing
         const desired =
           stats.preferredDistance < 1.9 && stats.avgAttackInterval < 0.9 && adaptWeight > 0.3
             ? 2.3
@@ -818,32 +995,41 @@ export class AdaptiveFighterAI {
             : 2.05;
         const moveZ = ctx.distance > desired + 0.35 ? 0.72 : ctx.distance < desired - 0.35 ? -0.68 : 0;
         const meta = this.computeAdaptationMetrics(stats, ctx.round);
+        const label = meta.level > 25 ? `Read: ${meta.patternLabel}` : 'Footwork & Spacing';
+        this.updateRoundStrategySnapshot(ctx.round, label, stats);
         return {
           moveX: this.strafeSign * 0.82,
           moveZ,
           action: 'none',
           holdBlock: false,
-          strategyLabel: meta.level > 25 ? `Read: ${meta.patternLabel}` : 'Footwork & Spacing',
+          strategyLabel: label,
         };
       }
 
       case 'approach':
       default: {
+        const label = lowHealthRage ? 'Aggressive Rush' : 'Advancing';
+        this.updateRoundStrategySnapshot(ctx.round, label, stats);
         return {
           moveX: this.strafeSign * 0.25,
           moveZ: ctx.distance > 1.72 ? 1 : 0,
           action: 'none',
           holdBlock: false,
-          strategyLabel: lowHealthRage ? 'Aggressive Rush' : 'Advancing',
+          strategyLabel: label,
         };
       }
     }
+  }
+
+  public getInterruptCount(): number {
+    return this.aiInterruptsPerformed;
   }
 
   public getTelemetry(round: number): AITestingTelemetry {
     const stats = this.getPatternStats();
     const meta = this.computeAdaptationMetrics(stats, round);
     const totalDist = Math.max(1, stats.sampleSize);
+    const profile = AI_DIFFICULTY_PROFILES[this.lastDifficulty];
 
     const attackDistribution: AttackDistributionEntry[] = [
       { category: 'Light', count: stats.lightCount, pct: Math.round((stats.lightCount / totalDist) * 100) },
@@ -854,10 +1040,15 @@ export class AdaptiveFighterAI {
     ];
 
     const threats = Math.max(1, this.aiIncomingThreats);
+    const roundStrategies = Array.from(this.roundSnapshots.values()).sort((a, b) => a.round - b.round);
+
     return {
       adaptationLevel: meta.level,
       adaptationPhaseLabel: meta.phaseLabel,
+      adaptationBreakdown: meta.breakdown,
       detectedPatternLabel: meta.patternLabel,
+      topSequenceLabel: stats.topSequenceLabel,
+      sequenceRepeatCount: stats.sequenceRepeatCount,
       preferredDistance: Number(stats.preferredDistance.toFixed(2)),
       avgAttackInterval: Number(stats.avgAttackInterval.toFixed(2)),
       playerBlockRatePct: Math.round(stats.playerBlockRate * 100),
@@ -865,11 +1056,53 @@ export class AdaptiveFighterAI {
       playerSuccessRatePct: Math.round(stats.playerSuccessRate * 100),
       successfulPlayerAttacks: this.successfulPlayerAttacks,
       totalPlayerAttacks: this.totalPlayerAttacks,
-      aiBlockPct: Math.round((this.aiBlocksPerformed / threats) * 100),
-      aiDodgePct: Math.round((this.aiDodgesPerformed / threats) * 100),
-      aiCounterPct: Math.round(
-        (this.aiCountersExecuted / Math.max(1, this.aiCounterOpportunities)) * 100
-      ),
+
+      aiIncomingThreats: this.aiIncomingThreats,
+      aiBlocksPerformed: this.aiBlocksPerformed,
+      aiBlocksSucceeded: this.aiBlocksSucceeded,
+      aiBlocksFailed: this.aiBlocksFailed,
+      aiBlockAttemptPct:
+        this.aiIncomingThreats > 0
+          ? Math.round((this.aiBlocksPerformed / threats) * 100)
+          : 0,
+      aiBlockSuccessPct:
+        this.aiBlocksSucceeded + this.aiBlocksFailed > 0
+          ? Math.round(
+              (this.aiBlocksSucceeded / (this.aiBlocksSucceeded + this.aiBlocksFailed)) * 100
+            )
+          : 0,
+
+      aiDodgesPerformed: this.aiDodgesPerformed,
+      aiDodgesSucceeded: this.aiDodgesSucceeded,
+      aiDodgeAttemptPct:
+        this.aiIncomingThreats > 0
+          ? Math.round((this.aiDodgesPerformed / threats) * 100)
+          : 0,
+      aiDodgeSuccessPct:
+        this.aiDodgesPerformed > 0
+          ? Math.round((this.aiDodgesSucceeded / Math.max(1, this.aiDodgesPerformed)) * 100)
+          : 0,
+
+      aiCountersExecuted: this.aiCountersExecuted,
+      aiCountersLanded: this.aiCountersLanded,
+      aiCounterAttemptPct:
+        this.aiCounterOpportunities > 0
+          ? Math.round((this.aiCountersExecuted / this.aiCounterOpportunities) * 100)
+          : 0,
+      aiCounterSuccessPct:
+        this.aiCountersExecuted > 0
+          ? Math.round((this.aiCountersLanded / this.aiCountersExecuted) * 100)
+          : 0,
+
+      beforeAfter: {
+        baselineBlockProbPct: Math.round(profile.baseBlock * 100),
+        currentBlockProbPct: Math.round(this.lastEffectiveBlockProb * 100),
+        baselineDodgeProbPct: Math.round(profile.baseDodge * 100),
+        currentDodgeProbPct: Math.round(this.lastEffectiveDodgeProb * 100),
+        baselineCounterProbPct: Math.round(profile.baseCounter * 100),
+        currentCounterProbPct: Math.round(this.lastEffectiveCounterProb * 100),
+      },
+      roundStrategies,
       attackDistribution,
       recentDecisions: [...this.recentDecisions],
     };

@@ -170,24 +170,24 @@ export function createFaceTexture(
   const h = 512;
   const [canvas, ctx] = createCanvas(w, h);
 
-  // Warm medium-tan skin base
-  const baseSkin = variant === 'hero' ? '#c99776' : '#ba8664';
-  const shadowSkin = variant === 'hero' ? '#a77456' : '#966546';
-  const lipColor = variant === 'hero' ? '#a66b5b' : '#955d4e';
+  // Warm medium-tan skin base tuned to each portrait
+  const baseSkin = variant === 'hero' ? '#cda080' : '#bc8763';
+  const shadowSkin = variant === 'hero' ? '#a97759' : '#946243';
+  const lipColor = variant === 'hero' ? '#b07162' : '#965c4e';
 
   ctx.fillStyle = baseSkin;
   ctx.fillRect(0, 0, w, h);
 
   // Subtle cheekbone & temple contour shading
   const cheekGrad = ctx.createRadialGradient(256, 265, 36, 256, 265, 175);
-  cheekGrad.addColorStop(0, 'rgba(255,224,200,0.14)');
+  cheekGrad.addColorStop(0, 'rgba(255,228,205,0.16)');
   cheekGrad.addColorStop(0.68, 'rgba(0,0,0,0)');
-  cheekGrad.addColorStop(1, 'rgba(56,28,16,0.24)');
+  cheekGrad.addColorStop(1, 'rgba(56,28,16,0.26)');
   ctx.fillStyle = cheekGrad;
   ctx.fillRect(0, 0, w, h);
 
   // Subtle under-cheekbone sculpting
-  ctx.fillStyle = 'rgba(72, 38, 24, 0.08)';
+  ctx.fillStyle = variant === 'hero' ? 'rgba(72, 38, 24, 0.07)' : 'rgba(64, 32, 18, 0.11)';
   ctx.beginPath();
   ctx.ellipse(194, 296, 28, 12, 0.35, 0, Math.PI * 2);
   ctx.ellipse(318, 296, 28, 12, -0.35, 0, Math.PI * 2);
@@ -214,7 +214,7 @@ export function createFaceTexture(
     ctx.ellipse(cx, cy, 13.8, 6.2, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.fillStyle = '#22140e';
+    ctx.fillStyle = variant === 'hero' ? '#2c1910' : '#1f130d';
     ctx.beginPath();
     ctx.arc(cx, cy, 5.4, 0, Math.PI * 2);
     ctx.fill();
@@ -235,9 +235,9 @@ export function createFaceTexture(
   drawEye(294, 236);
 
   // Nose bridge highlight & nostril shadow
-  ctx.fillStyle = 'rgba(255, 228, 206, 0.22)';
+  ctx.fillStyle = 'rgba(255, 228, 206, 0.24)';
   ctx.beginPath();
-  ctx.ellipse(256, 266, 5.5, 23, 0, 0, Math.PI * 2);
+  ctx.ellipse(256, 266, 5.8, 23, 0, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.fillStyle = shadowSkin;
@@ -247,20 +247,20 @@ export function createFaceTexture(
   ctx.fill();
 
   // Facial hair stubble (light mustache & chin/jaw stubble matching both photos)
-  ctx.fillStyle = variant === 'hero' ? 'rgba(26, 20, 18, 0.40)' : 'rgba(24, 18, 16, 0.46)';
+  ctx.fillStyle = variant === 'hero' ? 'rgba(26, 20, 18, 0.42)' : 'rgba(24, 18, 16, 0.48)';
   ctx.beginPath();
   ctx.ellipse(242, 311, 14.5, 3.8, -0.1, 0, Math.PI * 2);
   ctx.ellipse(270, 311, 14.5, 3.8, 0.1, 0, Math.PI * 2);
   ctx.fill();
 
   // Refined chin & jaw stubble stipple
-  for (let i = 0; i < 280; i++) {
+  for (let i = 0; i < 320; i++) {
     const angle = (i * 2.39996) % (Math.PI * 2);
     const rx = Math.sin(i * 1.7) * 0.5 + 0.5;
-    const px = 256 + Math.cos(angle) * (8 + rx * 46);
-    const py = 352 + Math.sin(angle) * (6 + rx * 25);
-    if (py > 332 && py < 394) {
-      ctx.fillStyle = variant === 'hero' ? 'rgba(24, 18, 16, 0.32)' : 'rgba(22, 16, 14, 0.38)';
+    const px = 256 + Math.cos(angle) * (8 + rx * 48);
+    const py = 352 + Math.sin(angle) * (6 + rx * 26);
+    if (py > 332 && py < 396) {
+      ctx.fillStyle = variant === 'hero' ? 'rgba(24, 18, 16, 0.34)' : 'rgba(22, 16, 14, 0.40)';
       ctx.fillRect(px, py, 1.7, 1.7);
     }
   }
@@ -268,13 +268,13 @@ export function createFaceTexture(
   // Mouth / Lips
   ctx.fillStyle = lipColor;
   ctx.beginPath();
-  ctx.ellipse(256, 326, 20.5, 5.0, 0, 0, Math.PI * 2);
+  ctx.ellipse(256, 326, 20.5, 5.1, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.strokeStyle = 'rgba(70, 35, 28, 0.65)';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.moveTo(234, 326);
-  ctx.quadraticCurveTo(256, 329, 278, 326);
+  ctx.quadraticCurveTo(256, 329.5, 278, 326);
   ctx.stroke();
 
   const tex = new THREE.CanvasTexture(canvas);

@@ -613,15 +613,15 @@ export function createFighterRig(
 
   // Cranium with phiStart = -PI/2 so u = 0.5 faces +Z directly
   const headGeo = new THREE.SphereGeometry(0.105, 22, 18, -Math.PI / 2, Math.PI * 2);
-  headGeo.scale(0.91, 1.13, 0.99);
+  headGeo.scale(isHero ? 0.89 : 0.92, isHero ? 1.15 : 1.11, isHero ? 0.97 : 1.0);
   geometries.push(headGeo);
   const headMesh = new THREE.Mesh(headGeo, faceMat);
   headMesh.castShadow = true;
   head.add(headMesh);
 
-  // Naturally contoured oval jawline & chin (replaces boxy jaw geometry)
+  // Naturally contoured oval jawline & chin
   const jawGeo = new THREE.SphereGeometry(0.072, 16, 12);
-  jawGeo.scale(0.95, 0.78, 1.02);
+  jawGeo.scale(isHero ? 0.89 : 0.95, isHero ? 0.75 : 0.78, isHero ? 0.98 : 1.02);
   geometries.push(jawGeo);
   const jawMesh = new THREE.Mesh(jawGeo, skinMat);
   jawMesh.position.set(0, -0.064, 0.024);
@@ -654,19 +654,20 @@ export function createFighterRig(
   // Arms Builder (Left = +X, Right = -X)
   const buildArm = (side: 1 | -1) => {
     const shoulder = new THREE.Group();
-    shoulder.position.set(side * (isHero ? 0.222 : 0.236), -0.01, 0);
+    shoulder.position.set(side * (isHero ? 0.22 : 0.238), -0.01, 0);
     chest.add(shoulder);
 
-    const shoulderCapGeo = new THREE.SphereGeometry(isHero ? 0.066 : 0.064, 12, 10);
+    const shoulderCapGeo = new THREE.SphereGeometry(isHero ? 0.065 : 0.065, 12, 10);
     geometries.push(shoulderCapGeo);
-    const shoulderCap = new THREE.Mesh(shoulderCapGeo, sleeveUpperMat);
+    const armUpperMat = isHero && side === -1 ? torsoMat : sleeveUpperMat;
+    const shoulderCap = new THREE.Mesh(shoulderCapGeo, armUpperMat);
     shoulderCap.castShadow = true;
     shoulder.add(shoulderCap);
 
     if (isHero) {
-      const upperArmGeo = createLatheLimb(0.061, 0.055, 0.047, 0.27);
+      const upperArmGeo = createLatheLimb(0.06, 0.054, 0.046, 0.27);
       geometries.push(upperArmGeo);
-      const upperArm = new THREE.Mesh(upperArmGeo, sleeveUpperMat);
+      const upperArm = new THREE.Mesh(upperArmGeo, armUpperMat);
       upperArm.castShadow = true;
       shoulder.add(upperArm);
     } else {
@@ -885,8 +886,9 @@ export function updateFighterPose(rig: FighterRig, input: FighterPoseInput, dt: 
   const dur = Math.max(input.moveDuration, 0.05);
   const p = THREE.MathUtils.clamp(moveT / dur, 0, 1);
 
-  // Target joint angles (Martial arts guard baseline with clean shoulder clearance)
+  // Target joint angles (Martial arts guard baseline with weight-transfer Z)
   let bodyY = 0.92;
+  let bodyZ = 0;
   let pelvisRx = 0.05, pelvisRy = -0.34, pelvisRz = 0;
   let torsoRx = 0.08, torsoRy = 0.16, torsoRz = 0;
   let headRx = -0.05, headRy = 0.18, headRz = 0;
@@ -917,16 +919,31 @@ export function updateFighterPose(rig: FighterRig, input: FighterPoseInput, dt: 
   if (input.move === 'walk' && !input.isAirborne) {
     const c = input.walkCycle;
     const amp = THREE.MathUtils.clamp(input.moveSpeedNorm, 0.2, 1.0);
+    const dirSign = input.facingForwardSign;
     bodyY = 0.90 + Math.abs(Math.sin(c)) * 0.032;
-    torsoRx = 0.13 * input.facingForwardSign * amp;
-    pelvisRy = -0.28 + Math.sin(c) * 0.12 * amp;
-    lHipRx = -0.2 + Math.sin(c) * 0.52 * amp;
-    lKneeRx = 0.35 + Math.max(0, -Math.sin(c)) * 0.48 * amp;
-    rHipRx = -0.15 - Math.sin(c) * 0.52 * amp;
-    rKneeRx = 0.35 + Math.max(0, Math.sin(c)) * 0.48 * amp;
+    // Authentic directional footwork: lean forward advancing, brace upright retreating, bank strafing
+    if (dirSign < -0.25) {
+      torsoRx = -0.06 * amp;
+      lHipRx = -0.18 - Math.sin(c) * 0.42 * amp;
+      lKneeRx = 0.42 + Math.max(0, Math.sin(c)) * 0.4 * amp;
+      rHipRx = -0.1 - Math.sin(c) * 0.42 * amp;
+      rKneeRx = 0.38 + Math.max(0, -Math.sin(c)) * 0.4 * amp;
+    } else if (Math.abs(dirSign) <= 0.25) {
+      torsoRx = 0.09 * amp;
+      torsoRz = Math.sin(c * 0.5) * 0.08 * amp;
+      lHipRx = -0.32; lHipRz = 0.22 + Math.sin(c) * 0.14 * amp; lKneeRx = 0.48;
+      rHipRx = 0.22; rHipRz = -0.22 - Math.sin(c) * 0.14 * amp; rKneeRx = 0.42;
+    } else {
+      torsoRx = 0.15 * amp;
+      pelvisRy = -0.28 + Math.sin(c) * 0.12 * amp;
+      lHipRx = -0.2 + Math.sin(c) * 0.52 * amp;
+      lKneeRx = 0.35 + Math.max(0, -Math.sin(c)) * 0.48 * amp;
+      rHipRx = -0.15 - Math.sin(c) * 0.52 * amp;
+      rKneeRx = 0.35 + Math.max(0, Math.sin(c)) * 0.48 * amp;
+    }
     lShRx = -1.04 - Math.sin(c) * 0.18 * amp;
     rShRx = -1.14 + Math.sin(c) * 0.18 * amp;
-    snapLambda = 15;
+    snapLambda = 18;
   } else if (input.move === 'jump' || (input.isAirborne && input.move !== 'jump_kick' && input.move !== 'finisher')) {
     bodyY = 0.95;
     torsoRx = 0.12;
@@ -939,95 +956,101 @@ export function updateFighterPose(rig: FighterRig, input: FighterPoseInput, dt: 
     snapLambda = 14;
   } else if (input.move === 'block') {
     bodyY = 0.85;
+    bodyZ = -0.04;
     pelvisRy = -0.2;
     torsoRx = 0.14;
     torsoRy = 0.06;
     headRx = 0.12;
-    // Clip-free peek-a-boo guard pitched cleanly forward in front of face/chest
     lShRx = -1.36; lShRy = -0.28; lShRz = 0.22; lElRx = -1.78;
     rShRx = -1.36; rShRy = 0.28; rShRz = -0.22; rElRx = -1.78;
     lHipRx = -0.42; lKneeRx = 0.64;
     rHipRx = 0.28; rKneeRx = 0.44;
-    snapLambda = 26;
+    snapLambda = 34; // Ultra-responsive block snap
   } else if (input.move === 'dodge') {
     const dip = Math.sin(p * Math.PI);
-    bodyY = 0.76 - dip * 0.11;
-    torsoRx = 0.44 * dip;
-    torsoRz = 0.32 * dip;
-    pelvisRy = -0.55 * dip;
-    lHipRx = -0.68; lKneeRx = 0.98;
-    rHipRx = 0.35; rKneeRx = 0.68;
+    bodyY = 0.74 - dip * 0.12;
+    bodyZ = -0.14 * dip;
+    torsoRx = 0.46 * dip;
+    torsoRz = 0.36 * dip;
+    pelvisRy = -0.58 * dip;
+    lHipRx = -0.7; lKneeRx = 1.02;
+    rHipRx = 0.36; rKneeRx = 0.72;
     lShRx = -0.72; lShRz = 0.34; lElRx = -1.45;
     rShRx = -0.72; rShRz = -0.34; rElRx = -1.45;
-    snapLambda = 28;
+    snapLambda = 32;
   } else if (input.move === 'light_punch') {
     const fd = MOVE_DATA.light_punch;
     const ext = p < 0.24 ? p / 0.24 : p < 0.56 ? 1 : 1 - (p - 0.56) / 0.44;
-    torsoRy = THREE.MathUtils.lerp(0.16, -0.56, ext);
+    bodyZ = 0.11 * ext;
+    torsoRy = THREE.MathUtils.lerp(0.16, -0.58, ext);
     pelvisRy = THREE.MathUtils.lerp(-0.34, -0.58, ext);
     headRy = THREE.MathUtils.lerp(0.18, 0.58, ext);
     lShRx = THREE.MathUtils.lerp(-1.12, -1.62, ext);
     lShRy = THREE.MathUtils.lerp(0.22, 0.08, ext);
     lShRz = THREE.MathUtils.lerp(0.3, 0.06, ext);
-    lElRx = THREE.MathUtils.lerp(-1.52, -0.06, ext);
-    lHandGlow = moveT >= fd.startup && moveT <= fd.startup + fd.active ? 0.68 : 0.16 * ext;
-    snapLambda = 34;
+    lElRx = THREE.MathUtils.lerp(-1.52, -0.05, ext);
+    lHandGlow = moveT >= fd.startup && moveT <= fd.startup + fd.active ? 0.72 : 0.16 * ext;
+    snapLambda = 36;
   } else if (input.move === 'light_punch_2') {
     const fd = MOVE_DATA.light_punch_2;
     const ext = p < 0.24 ? p / 0.24 : p < 0.56 ? 1 : 1 - (p - 0.56) / 0.44;
-    torsoRy = THREE.MathUtils.lerp(-0.22, 0.68, ext);
-    pelvisRy = THREE.MathUtils.lerp(-0.22, 0.38, ext);
-    headRy = THREE.MathUtils.lerp(0, -0.58, ext);
+    bodyZ = 0.13 * ext;
+    torsoRy = THREE.MathUtils.lerp(-0.22, 0.7, ext);
+    pelvisRy = THREE.MathUtils.lerp(-0.22, 0.4, ext);
+    headRy = THREE.MathUtils.lerp(0, -0.6, ext);
     rShRx = THREE.MathUtils.lerp(-1.22, -1.64, ext);
     rShRy = THREE.MathUtils.lerp(-0.18, -0.04, ext);
     rShRz = THREE.MathUtils.lerp(-0.28, -0.06, ext);
-    rElRx = THREE.MathUtils.lerp(-1.62, -0.06, ext);
-    rHandGlow = moveT >= fd.startup && moveT <= fd.startup + fd.active ? 0.74 : 0.18 * ext;
-    snapLambda = 34;
+    rElRx = THREE.MathUtils.lerp(-1.62, -0.05, ext);
+    rHandGlow = moveT >= fd.startup && moveT <= fd.startup + fd.active ? 0.78 : 0.18 * ext;
+    snapLambda = 36;
   } else if (input.move === 'heavy_punch') {
     const fd = MOVE_DATA.heavy_punch;
     const windup = Math.min(moveT / fd.startup, 1);
     const inStrike = moveT >= fd.startup && moveT <= fd.startup + fd.active + 0.06;
-    const strike = inStrike ? 1 : moveT < fd.startup ? -0.48 * windup : Math.max(0, 1 - (p - 0.55) / 0.45);
+    const strike = inStrike ? 1 : moveT < fd.startup ? -0.5 * windup : Math.max(0, 1 - (p - 0.55) / 0.45);
     bodyY = 0.87;
-    torsoRx = 0.25 * Math.max(strike, 0);
-    torsoRy = strike < 0 ? -0.68 * windup : THREE.MathUtils.lerp(-0.55, 0.96, strike);
-    pelvisRy = strike < 0 ? -0.45 : THREE.MathUtils.lerp(-0.35, 0.58, strike);
+    bodyZ = strike < 0 ? -0.08 * windup : 0.18 * strike;
+    torsoRx = 0.26 * Math.max(strike, 0);
+    torsoRy = strike < 0 ? -0.7 * windup : THREE.MathUtils.lerp(-0.55, 0.98, strike);
+    pelvisRy = strike < 0 ? -0.46 : THREE.MathUtils.lerp(-0.35, 0.6, strike);
     rShRx = strike < 0 ? -0.72 : THREE.MathUtils.lerp(-0.85, -1.66, strike);
-    rShRy = strike < 0 ? 0.58 : THREE.MathUtils.lerp(0.55, -0.14, strike);
-    rShRz = strike < 0 ? -0.68 : -0.26;
-    rElRx = strike < 0 ? -1.42 : THREE.MathUtils.lerp(-1.2, -0.16, strike);
-    rHandGlow = moveT >= fd.startup && moveT <= fd.startup + fd.active ? 0.95 : 0.25;
-    snapLambda = 30;
+    rShRy = strike < 0 ? 0.6 : THREE.MathUtils.lerp(0.55, -0.14, strike);
+    rShRz = strike < 0 ? -0.7 : -0.26;
+    rElRx = strike < 0 ? -1.42 : THREE.MathUtils.lerp(-1.2, -0.14, strike);
+    rHandGlow = moveT >= fd.startup && moveT <= fd.startup + fd.active ? 0.96 : 0.25;
+    snapLambda = 32;
   } else if (input.move === 'left_kick') {
     const fd = MOVE_DATA.left_kick;
     const ext = p < 0.26 ? p / 0.26 : p < 0.58 ? 1 : 1 - (p - 0.58) / 0.42;
     bodyY = 0.89;
+    bodyZ = 0.1 * ext;
     torsoRx = -0.18 * ext;
-    torsoRy = 0.38 * ext;
-    lHipRx = THREE.MathUtils.lerp(-0.28, -1.32, ext);
+    torsoRy = 0.4 * ext;
+    lHipRx = THREE.MathUtils.lerp(-0.28, -1.34, ext);
     lHipRz = 0.18 * ext;
-    lKneeRx = p < 0.2 ? 1.56 : THREE.MathUtils.lerp(1.4, 0.08, ext);
+    lKneeRx = p < 0.2 ? 1.56 : THREE.MathUtils.lerp(1.4, 0.06, ext);
     rKneeRx = 0.22;
-    snapLambda = 30;
+    snapLambda = 32;
     void fd;
   } else if (input.move === 'right_kick') {
     const fd = MOVE_DATA.right_kick;
     const ext = p < 0.3 ? p / 0.3 : p < 0.62 ? 1 : 1 - (p - 0.62) / 0.38;
     bodyY = 0.91;
-    // Chambered roundhouse whip
-    pelvisRy = THREE.MathUtils.lerp(-0.25, 1.18, ext);
+    bodyZ = 0.14 * ext;
+    pelvisRy = THREE.MathUtils.lerp(-0.25, 1.2, ext);
     torsoRx = -0.24 * ext;
-    torsoRz = 0.46 * ext;
+    torsoRz = 0.48 * ext;
     torsoRy = 0.22 * ext;
     rHipRx = THREE.MathUtils.lerp(0.24, -1.58, ext);
-    rHipRz = -0.45 * ext;
-    rKneeRx = p < 0.24 ? 1.62 : THREE.MathUtils.lerp(1.4, 0.06, ext);
+    rHipRz = -0.46 * ext;
+    rKneeRx = p < 0.24 ? 1.62 : THREE.MathUtils.lerp(1.4, 0.05, ext);
     lShRx = -1.05; lShRz = 0.78 * ext;
     rShRx = -0.82; rShRz = -0.68 * ext;
-    rFootGlow = moveT >= fd.startup && moveT <= fd.startup + fd.active ? 0.96 : 0.22;
-    snapLambda = 30;
+    rFootGlow = moveT >= fd.startup && moveT <= fd.startup + fd.active ? 0.98 : 0.22;
+    snapLambda = 32;
   } else if (input.move === 'jump_kick') {
+    bodyZ = 0.12;
     torsoRx = -0.28;
     torsoRy = 0.45;
     rHipRx = -1.45;
@@ -1035,12 +1058,12 @@ export function updateFighterPose(rig: FighterRig, input: FighterPoseInput, dt: 
     lHipRx = -0.65;
     lKneeRx = 1.25;
     rFootGlow = 0.85;
-    snapLambda = 26;
+    snapLambda = 28;
   } else if (input.move === 'grab') {
-    // Clinch reach (0..0.38) -> Shoulder throw twist & slam (0.38..1.0)
     if (p < 0.38) {
       const reach = p / 0.38;
       bodyY = 0.86;
+      bodyZ = 0.18 * reach;
       torsoRx = 0.24 * reach;
       lShRx = THREE.MathUtils.lerp(-1.12, -1.58, reach);
       lShRy = THREE.MathUtils.lerp(0.22, -0.14, reach);
@@ -1054,6 +1077,7 @@ export function updateFighterPose(rig: FighterRig, input: FighterPoseInput, dt: 
       const throwT = (p - 0.38) / 0.62;
       const slam = Math.sin(throwT * Math.PI);
       bodyY = 0.84 - slam * 0.06;
+      bodyZ = 0.12;
       pelvisRy = THREE.MathUtils.lerp(-0.2, 1.05, slam);
       torsoRy = THREE.MathUtils.lerp(0.1, 0.85, slam);
       torsoRx = 0.38 * slam;
@@ -1066,77 +1090,102 @@ export function updateFighterPose(rig: FighterRig, input: FighterPoseInput, dt: 
     }
     snapLambda = 30;
   } else if (input.move === 'combo_finisher') {
-    // Cyclone 360 spinning back-fist + roundhouse sweep
     const fd = MOVE_DATA.combo_finisher;
     const spin = p * Math.PI * 2;
-    bodyY = 0.94 + Math.sin(p * Math.PI) * 0.16;
+    bodyY = 0.94 + Math.sin(p * Math.PI) * 0.18;
+    bodyZ = 0.18 * Math.sin(p * Math.PI);
     pelvisRy = spin;
     torsoRx = -0.22 * Math.sin(p * Math.PI);
-    torsoRz = 0.32 * Math.sin(p * Math.PI);
-    rHipRx = THREE.MathUtils.lerp(0.2, -1.52, Math.sin(p * Math.PI));
-    rKneeRx = 0.12;
-    rShRx = -1.55; rShRy = -0.3; rShRz = -0.6; rElRx = -0.18;
+    torsoRz = 0.34 * Math.sin(p * Math.PI);
+    rHipRx = THREE.MathUtils.lerp(0.2, -1.54, Math.sin(p * Math.PI));
+    rKneeRx = 0.1;
+    rShRx = -1.55; rShRy = -0.3; rShRz = -0.6; rElRx = -0.16;
     lShRx = -1.2; lShRz = 0.7;
     const activeGlow = moveT >= fd.startup && moveT <= fd.startup + fd.active ? 1.0 : 0.45;
     rHandGlow = activeGlow;
     rFootGlow = activeGlow;
-    snapLambda = 36;
+    snapLambda = 38;
   } else if (input.move === 'counter') {
     const ext = p < 0.22 ? p / 0.22 : p < 0.6 ? 1 : 1 - (p - 0.6) / 0.4;
     bodyY = 0.89 + ext * 0.06;
-    torsoRy = THREE.MathUtils.lerp(-0.5, 0.95, ext);
+    bodyZ = 0.18 * ext;
+    torsoRy = THREE.MathUtils.lerp(-0.5, 0.96, ext);
     torsoRx = -0.14 * ext;
-    rShRx = THREE.MathUtils.lerp(-0.9, -2.05, ext);
-    rElRx = THREE.MathUtils.lerp(-1.5, -0.45, ext);
-    rHandGlow = 0.95 * ext;
-    snapLambda = 32;
+    rShRx = THREE.MathUtils.lerp(-0.9, -2.08, ext);
+    rElRx = THREE.MathUtils.lerp(-1.5, -0.42, ext);
+    rHandGlow = 0.98 * ext;
+    snapLambda = 34;
   } else if (input.move === 'special') {
-    const flurry = Math.sin(moveT * 36);
-    bodyY = 0.88;
-    torsoRx = 0.22;
-    torsoRy = flurry * 0.75;
-    lShRx = flurry > 0 ? -1.65 : -1.0;
-    lElRx = flurry > 0 ? -0.1 : -1.55;
-    rShRx = flurry < 0 ? -1.65 : -1.0;
-    rElRx = flurry < 0 ? -0.1 : -1.55;
-    lHandGlow = 0.95;
-    rHandGlow = 0.95;
-    snapLambda = 36;
-  } else if (input.move === 'finisher') {
-    const spin = p * Math.PI * 2;
-    bodyY = 0.96 + Math.sin(p * Math.PI) * 0.35;
-    pelvisRy = spin;
-    torsoRx = -0.28;
-    torsoRz = 0.35;
-    rHipRx = -1.62;
-    rKneeRx = 0.08;
-    lHipRx = -0.6;
-    lKneeRx = 1.2;
-    lShRz = 0.95;
-    rShRz = -0.95;
-    rFootGlow = 1.0;
-    rHandGlow = 0.9;
+    // 4-beat stepped Tempest Flurry with forward drive
+    const flurry = Math.sin(moveT * 38);
+    bodyY = 0.87;
+    bodyZ = 0.2 * Math.sin(p * Math.PI);
+    torsoRx = 0.24;
+    torsoRy = flurry * 0.82;
+    lShRx = flurry > 0 ? -1.68 : -0.98;
+    lElRx = flurry > 0 ? -0.06 : -1.55;
+    rShRx = flurry < 0 ? -1.68 : -0.98;
+    rElRx = flurry < 0 ? -0.06 : -1.55;
+    lHandGlow = 0.96;
+    rHandGlow = 0.96;
     snapLambda = 38;
+  } else if (input.move === 'finisher') {
+    // 3-Stage Shadow Dragon Finisher: Coiled Launch -> Soaring 360 Crescent -> Impact Follow-through
+    if (p < 0.28) {
+      const coil = p / 0.28;
+      bodyY = THREE.MathUtils.lerp(0.92, 0.68, coil);
+      bodyZ = -0.1 * coil;
+      torsoRx = 0.35 * coil;
+      pelvisRy = -0.6 * coil;
+      lHipRx = -0.65; lKneeRx = 1.05;
+      rHipRx = -0.45; rKneeRx = 0.95;
+      lShRx = -0.8; rShRx = -0.8;
+      lHandGlow = 0.7 * coil;
+      rHandGlow = 0.7 * coil;
+    } else if (p < 0.74) {
+      const airP = (p - 0.28) / 0.46;
+      bodyY = 0.98 + Math.sin(airP * Math.PI) * 0.44;
+      bodyZ = 0.26 * Math.sin(airP * Math.PI);
+      pelvisRy = airP * Math.PI * 2;
+      torsoRx = -0.32;
+      torsoRz = 0.38;
+      rHipRx = -1.65;
+      rKneeRx = 0.06;
+      lHipRx = -0.65;
+      lKneeRx = 1.22;
+      lShRz = 0.98;
+      rShRz = -0.98;
+      rFootGlow = 1.0;
+      rHandGlow = 0.95;
+    } else {
+      const landP = (p - 0.74) / 0.26;
+      bodyY = THREE.MathUtils.lerp(0.96, 0.88, landP);
+      torsoRx = 0.16;
+      rFootGlow = 0.4 * (1 - landP);
+    }
+    snapLambda = 40;
   } else if (input.move === 'hitstun') {
     const recoil = Math.sin(Math.min(p * 1.4, 1) * Math.PI);
-    bodyY = 0.88;
-    torsoRx = -0.42 * recoil;
-    headRx = -0.48 * recoil;
-    torsoRy = 0.28 * recoil;
-    lShRx = -0.65; lShRz = 0.38; lElRx = -0.8;
-    rShRx = -0.65; rShRz = -0.38; rElRx = -0.8;
-    snapLambda = 28;
+    bodyY = 0.87;
+    bodyZ = -0.16 * recoil;
+    torsoRx = -0.48 * recoil;
+    headRx = -0.54 * recoil;
+    torsoRy = 0.32 * recoil;
+    lShRx = -0.6; lShRz = 0.42; lElRx = -0.78;
+    rShRx = -0.6; rShRz = -0.42; rElRx = -0.78;
+    snapLambda = 32;
   } else if (input.move === 'blockstun') {
     bodyY = 0.82;
-    torsoRx = 0.1;
+    bodyZ = -0.09;
+    torsoRx = 0.12;
     headRx = 0.14;
     lShRx = -1.38; lShRy = -0.28; lShRz = 0.24; lElRx = -1.82;
     rShRx = -1.38; rShRy = 0.28; rShRz = -0.24; rElRx = -1.82;
-    snapLambda = 28;
+    snapLambda = 32;
   } else if (input.move === 'knockdown') {
-    // Floor-safe knockdown keeping all limbs above y = 0
     const fall = Math.min(p * 1.65, 1);
     bodyY = THREE.MathUtils.lerp(0.86, 0.22, fall);
+    bodyZ = -0.18 * fall;
     pelvisRx = THREE.MathUtils.lerp(0, -1.4, fall);
     torsoRx = -0.12 * fall;
     headRx = 0.28 * fall;
@@ -1146,7 +1195,6 @@ export function updateFighterPose(rig: FighterRig, input: FighterPoseInput, dt: 
     rHipRx = -0.18; rKneeRx = 0.48;
     snapLambda = 18;
   } else if (input.move === 'getup') {
-    // Smooth recovery from floor back to fighting guard
     const rise = THREE.MathUtils.smoothstep(p, 0, 1);
     bodyY = THREE.MathUtils.lerp(0.22, 0.92, rise);
     pelvisRx = THREE.MathUtils.lerp(-1.4, 0.05, rise);
@@ -1177,6 +1225,7 @@ export function updateFighterPose(rig: FighterRig, input: FighterPoseInput, dt: 
 
   // Apply damped transforms
   j.bodyPivot.position.y = THREE.MathUtils.damp(j.bodyPivot.position.y, bodyY, snapLambda, dt);
+  j.bodyPivot.position.z = THREE.MathUtils.damp(j.bodyPivot.position.z, bodyZ, snapLambda, dt);
   dampRot(j.pelvis.rotation, pelvisRx, pelvisRy, pelvisRz, snapLambda, dt);
   dampRot(j.torso.rotation, torsoRx, torsoRy, torsoRz, snapLambda, dt);
   dampRot(j.head.rotation, headRx, headRy, headRz, snapLambda, dt);
