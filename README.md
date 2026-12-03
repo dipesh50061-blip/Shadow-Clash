@@ -206,8 +206,10 @@ Shadow Clash was developed using an AI-assisted development workflow, combining 
 
 ### AI Tools Used
 
-- [Google AI Studio](https://aistudio.google.com/) — AI-assisted application development, code generation, debugging, and iterative development.
-- [Google Gemini](https://gemini.google.com/) — Technical guidance, problem-solving, and implementation assistance.
+- **Google AI Studio** — Used as the AI-powered development environment for building, generating, refining, and debugging application code.
+- **Google Gemini** — Used for technical assistance, code generation, problem-solving, and implementation guidance.
+
+These tools were part of the development workflow and supported the creation of Shadow Clash.
 
 ### Developer Contribution
 
