@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AITestingPanel } from './components/AITestingPanel';
+import { AIIntelligenceReportModal } from './components/AIIntelligenceReportModal';
+import { DeveloperConsole } from './components/DeveloperConsole';
 import { GameHUD } from './components/GameHUD';
 import { GameMenus } from './components/GameMenus';
 import { ShadowClashEngine } from './game/engine';
@@ -52,8 +53,11 @@ const INITIAL_HUD: GameHudSnapshot = {
       roundMaturityPct: 0,
       formulaNote:
         '0.35×Samples(n/20) + 0.35×Pattern/Seq + 0.30×RoundPhase (0% until strikes observed)',
+      calculationText: '0% (0 strikes observed)',
     },
     detectedPatternLabel: 'Gathering Data',
+    mostCommonPlayerAttack: 'None',
+    strategyEvolutionSummary: 'Default guard',
     topSequenceLabel: 'No repeated chain yet',
     sequenceRepeatCount: 0,
     preferredDistance: 2.1,
@@ -63,6 +67,25 @@ const INITIAL_HUD: GameHudSnapshot = {
     playerSuccessRatePct: 0,
     successfulPlayerAttacks: 0,
     totalPlayerAttacks: 0,
+    attackDistribution: [
+      { category: 'Light', count: 0, pct: 0 },
+      { category: 'Heavy', count: 0, pct: 0 },
+      { category: 'Low Kick', count: 0, pct: 0 },
+      { category: 'Grab', count: 0, pct: 0 },
+      { category: 'Special', count: 0, pct: 0 },
+    ],
+    predictedNextAttackLabel: 'Insufficient data',
+    predictedNextConfidencePct: 0,
+    predictedIntentLabel: 'Observing opening stance',
+    beforeAfter: {
+      baselineBlockProbPct: 34,
+      currentBlockProbPct: 34,
+      baselineDodgeProbPct: 22,
+      currentDodgeProbPct: 22,
+      baselineCounterProbPct: 44,
+      currentCounterProbPct: 44,
+    },
+    roundStrategies: [],
     aiIncomingThreats: 0,
     aiBlocksPerformed: 0,
     aiBlocksSucceeded: 0,
@@ -77,34 +100,33 @@ const INITIAL_HUD: GameHudSnapshot = {
     aiCountersLanded: 0,
     aiCounterAttemptPct: 0,
     aiCounterSuccessPct: 0,
-    beforeAfter: {
-      baselineBlockProbPct: 34,
-      currentBlockProbPct: 34,
-      baselineDodgeProbPct: 22,
-      currentDodgeProbPct: 22,
-      baselineCounterProbPct: 44,
-      currentCounterProbPct: 44,
-    },
-    roundStrategies: [],
-    attackDistribution: [
-      { category: 'Light', count: 0, pct: 0 },
-      { category: 'Heavy', count: 0, pct: 0 },
-      { category: 'Low Kick', count: 0, pct: 0 },
-      { category: 'Grab', count: 0, pct: 0 },
-      { category: 'Special', count: 0, pct: 0 },
-    ],
+    aiDefenseCombinedPct: 0,
+    decisionSuccessCount: 0,
+    decisionFailureCount: 0,
+    decisionSuccessRatePct: 0,
     recentDecisions: [],
   },
   matchHistory: [],
+  combatEvents: [],
   stats: {
+    attacksAttempted: 0,
     hitsLanded: 0,
-    maxCombo: 0,
-    countersLanded: 0,
-    perfectBlocks: 0,
-    punishesLanded: 0,
-    grabsLanded: 0,
-    blocksSuccess: 0,
+    blockedByOpponent: 0,
+    missedAttacks: 0,
     damageDealt: 0,
+    maxCombo: 0,
+    totalCombos: 0,
+    perfectBlocks: 0,
+    normalBlocks: 0,
+    blocksSuccess: 0,
+    successfulDodges: 0,
+    failedDodges: 0,
+    countersLanded: 0,
+    grabsLanded: 0,
+    punishesLanded: 0,
+    specialAttacks: 0,
+    finishingMoves: 0,
+    accuracyPct: 0,
   },
   muted: false,
 };
@@ -114,7 +136,8 @@ export default function App() {
   const engineRef = useRef<ShadowClashEngine | null>(null);
   const [hud, setHud] = useState<GameHudSnapshot>(INITIAL_HUD);
   const [webglError, setWebglError] = useState<string | null>(null);
-  const [showAiLab, setShowAiLab] = useState(false);
+  const [showAiReport, setShowAiReport] = useState(false);
+  const [showDevConsole, setShowDevConsole] = useState(false);
 
   useEffect(() => {
     const container = canvasMountRef.current;
@@ -135,6 +158,18 @@ export default function App() {
       );
       return undefined;
     }
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code === 'F9') {
+        e.preventDefault();
+        setShowAiReport(false);
+        setShowDevConsole((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
   }, []);
 
   const handleSelectDifficulty = useCallback((d: Difficulty) => {
@@ -177,8 +212,14 @@ export default function App() {
     engineRef.current?.setVirtualBlock(held);
   }, []);
 
-  const handleToggleAiLab = useCallback(() => {
-    setShowAiLab((prev) => !prev);
+  const handleToggleAiReport = useCallback(() => {
+    setShowDevConsole(false);
+    setShowAiReport((prev) => !prev);
+  }, []);
+
+  const handleOpenDevConsole = useCallback(() => {
+    setShowAiReport(false);
+    setShowDevConsole(true);
   }, []);
 
   const handleClearMatchHistory = useCallback(() => {
@@ -206,13 +247,13 @@ export default function App() {
       {showFightingHud && (
         <GameHUD
           hud={hud}
-          showAiLab={showAiLab}
+          showAiReport={showAiReport}
           onMove={handleMove}
           onAction={handleAction}
           onBlockHold={handleBlockHold}
           onPause={handlePause}
           onToggleMute={handleToggleMute}
-          onToggleAiLab={handleToggleAiLab}
+          onToggleAiReport={handleToggleAiReport}
         />
       )}
 
@@ -224,13 +265,25 @@ export default function App() {
         onRestart={handleRestart}
         onMainMenu={handleMainMenu}
         onToggleMute={handleToggleMute}
-        onOpenAiLab={() => setShowAiLab(true)}
+        onOpenAiReport={() => {
+          setShowDevConsole(false);
+          setShowAiReport(true);
+        }}
+        onOpenDeveloperConsole={handleOpenDevConsole}
       />
 
-      {showAiLab && (
-        <AITestingPanel
+      {showAiReport && (
+        <AIIntelligenceReportModal
           hud={hud}
-          onClose={() => setShowAiLab(false)}
+          onClose={() => setShowAiReport(false)}
+          onClearHistory={handleClearMatchHistory}
+        />
+      )}
+
+      {showDevConsole && (
+        <DeveloperConsole
+          hud={hud}
+          onClose={() => setShowDevConsole(false)}
           onClearHistory={handleClearMatchHistory}
         />
       )}

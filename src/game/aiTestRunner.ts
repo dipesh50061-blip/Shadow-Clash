@@ -1,8 +1,15 @@
 import { AdaptiveFighterAI, AI_DIFFICULTY_PROFILES } from './ai';
-import { AIComparisonTestResult, AttackKind, Difficulty, MOVE_DATA } from './types';
+import {
+  AIComparisonTestResult,
+  AIProbabilitySnapshot,
+  AttackKind,
+  Difficulty,
+  MOVE_DATA,
+} from './types';
 
 interface TestSpec {
   id: 'A' | 'B' | 'C';
+  seed: number;
   title: string;
   inputSummary: string;
   sequence: AttackKind[];
@@ -12,13 +19,15 @@ interface TestSpec {
 const TEST_SPECS: TestSpec[] = [
   {
     id: 'A',
+    seed: 0x10a10001,
     title: 'Test A · 20 Light Punches',
-    inputSummary: '20× Light Jab (1.85m, fast cadence)',
+    inputSummary: '20× Consecutive Light Jab (1.85m, fast cadence)',
     sequence: Array.from({ length: 20 }, () => 'light_punch' as AttackKind),
     distance: 1.85,
   },
   {
     id: 'B',
+    seed: 0x20b20002,
     title: 'Test B · Alternating Punches & Kicks',
     inputSummary: '20× Jab → Low Kick → Cross → Roundhouse',
     sequence: Array.from({ length: 20 }, (_, i) => {
@@ -29,6 +38,7 @@ const TEST_SPECS: TestSpec[] = [
   },
   {
     id: 'C',
+    seed: 0x30c30003,
     title: 'Test C · Repeated Heavy Attacks',
     inputSummary: '20× Heavy Hook / Roundhouse Strikes',
     sequence: Array.from({ length: 20 }, (_, i) =>
@@ -38,18 +48,40 @@ const TEST_SPECS: TestSpec[] = [
   },
 ];
 
-function runSingleScenario(spec: TestSpec, difficulty: Difficulty): AIComparisonTestResult {
-  const ai = new AdaptiveFighterAI();
+/**
+ * Deterministic Mulberry32 PRNG so automated comparison runs are 100% reproducible.
+ */
+export function createSeededRng(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function executeSeededScenario(
+  spec: TestSpec,
+  difficulty: Difficulty
+): Omit<AIComparisonTestResult, 'reproducibleVerified'> {
+  const rng = createSeededRng(spec.seed);
+  const ai = new AdaptiveFighterAI(rng);
   ai.resetMatch(difficulty);
 
   const profile = AI_DIFFICULTY_PROFILES[difficulty];
+  const initialProbs: AIProbabilitySnapshot = {
+    blockPct: Math.round(profile.baseBlock * 100),
+    dodgePct: Math.round(profile.baseDodge * 100),
+    counterPct: Math.round(profile.baseCounter * 100),
+  };
+
   let elapsed = 0;
   let currentRound = 1;
-  let beforeBlockProbPct = Math.round(profile.baseBlock * 100);
-  let beforeDodgeProbPct = Math.round(profile.baseDodge * 100);
+  let damagePrevented = 0;
 
   spec.sequence.forEach((atk, index) => {
-    // Advance across Round 1 (0..6), Round 2 (7..13), Round 3 (14..19) preserving AI memory!
+    // Advance across Round 1 (0..6), Round 2 (7..13), Round 3 (14..19) preserving AI memory
     const targetRound = index < 7 ? 1 : index < 14 ? 2 : 3;
     if (targetRound !== currentRound) {
       currentRound = targetRound;
@@ -111,25 +143,23 @@ function runSingleScenario(spec: TestSpec, difficulty: Difficulty): AIComparison
         dt: 0.045,
       });
 
-      if (index === 0 && s === 0) {
-        const t0 = ai.getTelemetry(1);
-        beforeBlockProbPct = t0.beforeAfter.baselineBlockProbPct;
-        beforeDodgeProbPct = t0.beforeAfter.baselineDodgeProbPct;
-      }
-
       if (decidedDefense === 'none') {
         if (decision.action === 'block' || decision.holdBlock) {
           decidedDefense = 'block';
           aiCanCounter = true;
+          damagePrevented += frame.damage - frame.chipDamage;
           ai.recordDefenseOutcome('block', true);
           ai.recordPlayerAttackOutcome('blocked');
         } else if (decision.action === 'dodge') {
           decidedDefense = 'dodge';
           aiCanCounter = true;
+          damagePrevented += frame.damage;
           ai.recordDefenseOutcome('dodge', true);
           ai.recordPlayerAttackOutcome('dodged');
         } else if (decision.action === 'light_punch') {
           decidedDefense = 'interrupt';
+          damagePrevented += frame.damage;
+          ai.resolveDecisionOutcome('interrupt', true);
           ai.recordPlayerAttackOutcome('whiffed');
         }
       }
@@ -169,18 +199,21 @@ function runSingleScenario(spec: TestSpec, difficulty: Difficulty): AIComparison
   });
 
   const finalTelemetry = ai.getTelemetry(3);
-  const afterBlock = finalTelemetry.beforeAfter.currentBlockProbPct;
-  const afterDodge = finalTelemetry.beforeAfter.currentDodgeProbPct;
-  const deltaBlock = afterBlock - beforeBlockProbPct;
-  const deltaDodge = afterDodge - beforeDodgeProbPct;
+  const finalProbs: AIProbabilitySnapshot = {
+    blockPct: finalTelemetry.beforeAfter.currentBlockProbPct,
+    dodgePct: finalTelemetry.beforeAfter.currentDodgeProbPct,
+    counterPct: finalTelemetry.beforeAfter.currentCounterProbPct,
+  };
+  const deltaBlock = finalProbs.blockPct - initialProbs.blockPct;
+  const deltaDodge = finalProbs.dodgePct - initialProbs.dodgePct;
 
   let primaryShiftNote = 'Balanced response';
   if (spec.id === 'A') {
-    primaryShiftNote = `Block prob +${deltaBlock}% (${beforeBlockProbPct}% → ${afterBlock}%) to shut down jab spam`;
+    primaryShiftNote = `Block prob +${deltaBlock}% (${initialProbs.blockPct}% → ${finalProbs.blockPct}%), ${Math.round(damagePrevented)} dmg prevented`;
   } else if (spec.id === 'B') {
-    primaryShiftNote = `Sequence tracked (${finalTelemetry.topSequenceLabel}); rotated Block ${finalTelemetry.aiBlockAttemptPct}% / Dodge ${finalTelemetry.aiDodgeAttemptPct}%`;
+    primaryShiftNote = `Sequence tracked (${finalTelemetry.topSequenceLabel}); ${finalTelemetry.aiBlocksSucceeded} blk / ${finalTelemetry.aiDodgesSucceeded} ddg`;
   } else {
-    primaryShiftNote = `Dodge prob +${deltaDodge}% (${beforeDodgeProbPct}% → ${afterDodge}%) + ${ai.getInterruptCount()} heavy interrupts`;
+    primaryShiftNote = `Dodge prob +${deltaDodge}% (${initialProbs.dodgePct}% → ${finalProbs.dodgePct}%) + ${ai.getInterruptCount()} heavy interrupts`;
   }
 
   return {
@@ -188,18 +221,37 @@ function runSingleScenario(spec: TestSpec, difficulty: Difficulty): AIComparison
     title: spec.title,
     inputSummary: spec.inputSummary,
     difficulty,
+    seed: spec.seed,
     adaptationLevel: finalTelemetry.adaptationLevel,
+    adaptationCalculation: finalTelemetry.adaptationBreakdown.calculationText,
     detectedPattern: finalTelemetry.detectedPatternLabel,
     topSequence: finalTelemetry.topSequenceLabel,
-    beforeBlockProbPct,
-    afterBlockProbPct: afterBlock,
-    beforeDodgeProbPct,
-    afterDodgeProbPct: afterDodge,
+    attacksRecognized: finalTelemetry.totalPlayerAttacks,
+    initialProbs,
+    finalProbs,
+    beforeBlockProbPct: initialProbs.blockPct,
+    afterBlockProbPct: finalProbs.blockPct,
+    beforeDodgeProbPct: initialProbs.dodgePct,
+    afterDodgeProbPct: finalProbs.dodgePct,
+    blocksSucceeded: finalTelemetry.aiBlocksSucceeded,
+    dodgesSucceeded: finalTelemetry.aiDodgesSucceeded,
     blockAttemptPct: finalTelemetry.aiBlockAttemptPct,
     dodgeAttemptPct: finalTelemetry.aiDodgeAttemptPct,
     interruptCount: ai.getInterruptCount(),
     counterExecCount: finalTelemetry.aiCountersExecuted,
+    countersLanded: finalTelemetry.aiCountersLanded,
+    damagePrevented: Math.round(damagePrevented),
     primaryShiftNote,
+  };
+}
+
+function runSingleScenario(spec: TestSpec, difficulty: Difficulty): AIComparisonTestResult {
+  const firstRun = executeSeededScenario(spec, difficulty);
+  const secondRun = executeSeededScenario(spec, difficulty);
+  const reproducibleVerified = JSON.stringify(firstRun) === JSON.stringify(secondRun);
+  return {
+    ...firstRun,
+    reproducibleVerified,
   };
 }
 

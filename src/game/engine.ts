@@ -4,6 +4,7 @@ import { AdaptiveFighterAI } from './ai';
 import { createFightingArena, PLAYABLE_ARENA_RADIUS } from './arena';
 import { SoundEngine } from './audio';
 import { createFighterRig, disposeFighterRig, FighterRig, updateFighterPose } from './fighters';
+import { MatchStatisticsTracker } from './stats';
 import {
   AttackKind,
   Difficulty,
@@ -12,7 +13,6 @@ import {
   GameHudSnapshot,
   GamePhase,
   MatchComparisonRecord,
-  MatchStats,
   MOVE_DATA,
   MoveType,
 } from './types';
@@ -27,7 +27,8 @@ const _camFwd = new THREE.Vector3();
 const _camRight = new THREE.Vector3();
 const _worldUp = new THREE.Vector3(0, 1, 0);
 
-const MATCH_HISTORY_STORAGE_KEY = 'shadow_clash_v3_match_history';
+const MATCH_HISTORY_STORAGE_KEY = 'shadow_clash_v4_match_history';
+const LEGACY_MATCH_HISTORY_STORAGE_KEY = 'shadow_clash_v3_match_history';
 
 interface FighterRuntime {
   id: FighterId;
@@ -51,6 +52,7 @@ interface FighterRuntime {
   hitApplied: boolean;
   bufferedAttack: AttackKind | null;
   dodgeIframes: number;
+  dodgeEvaded: boolean;
   wakeupInvulnTimer: number;
   knockdownGetupQueued: boolean;
   canCounterTimer: number;
@@ -93,16 +95,7 @@ export class ShadowClashEngine {
   private calloutAccent: 'amber' | 'red' | 'cyan' | 'white' = 'amber';
   private calloutTimer = 0;
 
-  private stats: MatchStats = {
-    hitsLanded: 0,
-    maxCombo: 0,
-    countersLanded: 0,
-    perfectBlocks: 0,
-    punishesLanded: 0,
-    grabsLanded: 0,
-    blocksSuccess: 0,
-    damageDealt: 0,
-  };
+  private statsTracker = new MatchStatisticsTracker();
 
   private matchHistory: MatchComparisonRecord[] = [];
   private lastAiStrategy = 'Ready';
@@ -196,10 +189,38 @@ export class ShadowClashEngine {
 
   private loadMatchHistory(): MatchComparisonRecord[] {
     try {
-      const raw = window.localStorage.getItem(MATCH_HISTORY_STORAGE_KEY);
+      const raw =
+        window.localStorage.getItem(MATCH_HISTORY_STORAGE_KEY) ||
+        window.localStorage.getItem(LEGACY_MATCH_HISTORY_STORAGE_KEY);
       if (!raw) return [];
       const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed.slice(0, 10) : [];
+      if (!Array.isArray(parsed)) return [];
+      return parsed.slice(0, 15).map((item: Partial<MatchComparisonRecord>, idx: number) => {
+        const num = item.matchNumber ?? parsed.length - idx;
+        return {
+          matchId: item.matchId ?? `SC-${String(num).padStart(4, '0')}`,
+          matchNumber: num,
+          timestamp: item.timestamp ?? '--:--',
+          difficulty: item.difficulty ?? 'medium',
+          winner: item.winner ?? 'draw',
+          score: item.score ?? '0 - 0',
+          adaptationLevel: item.adaptationLevel ?? 0,
+          playerAccuracyPct: item.playerAccuracyPct ?? item.playerSuccessRatePct ?? 0,
+          playerSuccessRatePct: item.playerSuccessRatePct ?? 0,
+          aiDefensePct:
+            item.aiDefensePct ??
+            Math.round(((item.aiBlockSuccessPct ?? 0) + (item.aiDodgeSuccessPct ?? 0)) * 0.5),
+          aiBlockSuccessPct: item.aiBlockSuccessPct ?? 0,
+          aiDodgeSuccessPct: item.aiDodgeSuccessPct ?? 0,
+          aiCounterSuccessPct: item.aiCounterSuccessPct ?? 0,
+          mostCommonPlayerAttack: item.mostCommonPlayerAttack ?? 'Unknown',
+          strategyChangesSummary: item.strategyChangesSummary ?? 'Legacy match record',
+          damageDealt: item.damageDealt ?? 0,
+          maxCombo: item.maxCombo ?? 0,
+          hitsLanded: item.hitsLanded ?? 0,
+          attacksAttempted: item.attacksAttempted ?? item.hitsLanded ?? 0,
+        };
+      });
     } catch {
       return [];
     }
@@ -242,6 +263,7 @@ export class ShadowClashEngine {
       hitApplied: false,
       bufferedAttack: null,
       dodgeIframes: 0,
+      dodgeEvaded: false,
       wakeupInvulnTimer: 0,
       knockdownGetupQueued: false,
       canCounterTimer: 0,
@@ -368,16 +390,7 @@ export class ShadowClashEngine {
     this.heroRoundsWon = 0;
     this.rivalRoundsWon = 0;
     this.winner = null;
-    this.stats = {
-      hitsLanded: 0,
-      maxCombo: 0,
-      countersLanded: 0,
-      perfectBlocks: 0,
-      punishesLanded: 0,
-      grabsLanded: 0,
-      blocksSuccess: 0,
-      damageDealt: 0,
-    };
+    this.statsTracker.resetMatch();
     this.ai.resetMatch(this.difficulty);
     this.setupRound(1);
     this.sound.startMusic();
@@ -448,6 +461,7 @@ export class ShadowClashEngine {
     f.hitApplied = false;
     f.bufferedAttack = null;
     f.dodgeIframes = 0;
+    f.dodgeEvaded = false;
     f.wakeupInvulnTimer = 0;
     f.knockdownGetupQueued = false;
     f.canCounterTimer = 0;
@@ -529,11 +543,19 @@ export class ShadowClashEngine {
     // Dodge / Sidestep with responsive timing & i-frames
     if (action === 'dodge') {
       if (actor.y <= 0.05 && actor.stamina >= 13 && actor.move !== 'dodge') {
+        if (this.isAttackMove(actor.move) && !actor.hitApplied) {
+          actor.hitApplied = true;
+          if (actor.id === 'hero') {
+            this.statsTracker.recordAttackMissed();
+            this.ai.recordPlayerAttackOutcome('whiffed');
+          }
+        }
         actor.stamina -= 13;
         actor.move = 'dodge';
         actor.moveTime = 0;
         actor.moveDuration = 0.34;
         actor.dodgeIframes = 0.3;
+        actor.dodgeEvaded = false;
         actor.isBlocking = false;
         actor.blockHoldDuration = 0;
         actor.bufferedAttack = null;
@@ -646,6 +668,10 @@ export class ShadowClashEngine {
       actor.vy = 3.2;
     }
 
+    if (actor.id === 'hero') {
+      this.statsTracker.recordAttackStarted(atk);
+    }
+
     this.sound.playWhoosh(frame.isHeavy);
   }
 
@@ -684,9 +710,35 @@ export class ShadowClashEngine {
     if (defender.dodgeIframes > 0) {
       attacker.hitApplied = true;
       if (attacker.id === 'hero') {
+        this.statsTracker.recordAttackMissed();
         this.ai.recordPlayerAttackOutcome('dodged');
         this.ai.recordDefenseOutcome('dodge', true);
+        this.statsTracker.recordCombatEvent({
+          round: this.round,
+          timestamp: this.elapsed,
+          actor: 'rival',
+          eventType: 'dodge_win',
+          moveLabel: frame.label,
+          damage: 0,
+          detail: `AI sidestepped ${frame.label}`,
+        });
       } else {
+        if (!defender.dodgeEvaded) {
+          defender.dodgeEvaded = true;
+          this.statsTracker.recordDodgeSuccess();
+        }
+        if (attacker.move === 'counter') this.ai.recordCounterOutcome(false);
+        else if (attacker.move === 'grab') this.ai.resolveDecisionOutcome('grab', false);
+        else this.ai.resolveDecisionOutcome('attack', false);
+        this.statsTracker.recordCombatEvent({
+          round: this.round,
+          timestamp: this.elapsed,
+          actor: 'hero',
+          eventType: 'dodge_win',
+          moveLabel: frame.label,
+          damage: 0,
+          detail: `Hero dodged AI ${frame.label}`,
+        });
         this.setCallout('EVADED!', 'cyan', 0.55);
       }
       return;
@@ -709,6 +761,10 @@ export class ShadowClashEngine {
       if (attacker.id === 'hero') {
         this.ai.recordPlayerAttackOutcome('blocked');
         this.ai.recordDefenseOutcome('block', true);
+      } else {
+        if (attacker.move === 'counter') this.ai.recordCounterOutcome(false);
+        else if (attacker.move === 'grab') this.ai.resolveDecisionOutcome('grab', false);
+        else this.ai.resolveDecisionOutcome('attack', false);
       }
 
       const isPerfectBlock = defender.blockHoldDuration <= 0.2;
@@ -723,10 +779,20 @@ export class ShadowClashEngine {
         attacker.moveDuration += 0.14;
 
         if (defender.id === 'hero') {
-          this.stats.blocksSuccess++;
-          this.stats.perfectBlocks++;
+          this.statsTracker.recordBlock(true);
           this.setCallout('PERFECT BLOCK!', 'cyan', 0.75);
+        } else {
+          this.statsTracker.recordAttackBlockedByOpponent(0);
         }
+        this.statsTracker.recordCombatEvent({
+          round: this.round,
+          timestamp: this.elapsed,
+          actor: defender.id,
+          eventType: 'perfect_block',
+          moveLabel: frame.label,
+          damage: 0,
+          detail: `${defender.id === 'hero' ? 'Hero' : 'AI'} perfect-blocked ${frame.label}`,
+        });
 
         this.vfx.spawnHitSparks(hitX, hitY, hitZ, true, true);
         this.sound.playPerfectBlock();
@@ -748,7 +814,21 @@ export class ShadowClashEngine {
       attacker.meter = Math.min(100, attacker.meter + frame.meterGain * 0.4);
       defender.meter = Math.min(100, defender.meter + 8);
 
-      if (defender.id === 'hero') this.stats.blocksSuccess++;
+      if (attacker.id === 'hero') {
+        this.statsTracker.recordAttackBlockedByOpponent(chip);
+      }
+      if (defender.id === 'hero') {
+        this.statsTracker.recordBlock(false);
+      }
+      this.statsTracker.recordCombatEvent({
+        round: this.round,
+        timestamp: this.elapsed,
+        actor: defender.id,
+        eventType: 'blocked',
+        moveLabel: frame.label,
+        damage: chip,
+        detail: `${defender.id === 'hero' ? 'Hero' : 'AI'} guarded ${frame.label} (${chip} chip)`,
+      });
 
       this.vfx.spawnHitSparks(hitX, hitY, hitZ, false, true);
       this.sound.playBlock();
@@ -758,13 +838,39 @@ export class ShadowClashEngine {
     }
 
     // Clean Hit!
+    if (defender.move === 'dodge' && !defender.dodgeEvaded) {
+      defender.dodgeEvaded = true;
+      if (defender.id === 'hero') {
+        this.statsTracker.recordDodgeFailed();
+      }
+    }
+
+    if (this.isAttackMove(defender.move) && !defender.hitApplied) {
+      defender.hitApplied = true;
+      if (defender.id === 'hero') {
+        this.statsTracker.recordAttackMissed();
+        this.ai.recordPlayerAttackOutcome('whiffed');
+      } else {
+        if (defender.move === 'counter') this.ai.recordCounterOutcome(false);
+        else if (defender.move === 'grab') this.ai.resolveDecisionOutcome('grab', false);
+        else if (defender.move === 'light_punch') this.ai.resolveDecisionOutcome('interrupt', false);
+        else this.ai.resolveDecisionOutcome('attack', false);
+      }
+    }
+
     if (attacker.id === 'hero') {
       this.ai.recordPlayerAttackOutcome('hit');
       if (frame.breaksBlock && defender.isBlocking) {
         this.ai.recordDefenseOutcome('guard_broken', false);
+      } else {
+        this.ai.resolveDecisionOutcome('block', false);
+        this.ai.resolveDecisionOutcome('dodge', false);
       }
-    } else if (attacker.move === 'counter') {
-      this.ai.recordCounterOutcome(true);
+    } else {
+      if (attacker.move === 'counter') this.ai.recordCounterOutcome(true);
+      else if (attacker.move === 'grab') this.ai.resolveDecisionOutcome('grab', true);
+      else if (attacker.move === 'light_punch') this.ai.resolveDecisionOutcome('interrupt', true);
+      this.ai.resolveDecisionOutcome('attack', true);
     }
 
     // Detect Punish Attack (landing during opponent's recovery frames)
@@ -792,15 +898,15 @@ export class ShadowClashEngine {
     defender.meter = Math.min(100, defender.meter + 6);
 
     if (attacker.id === 'hero') {
-      this.stats.hitsLanded++;
-      this.stats.damageDealt += dmg;
-      this.stats.maxCombo = Math.max(this.stats.maxCombo, attacker.comboCount);
-      if (attacker.move === 'counter') this.stats.countersLanded++;
+      this.statsTracker.recordHitLanded({
+        damage: dmg,
+        move: attacker.move,
+        isPunish,
+        newComboCount: attacker.comboCount,
+      });
       if (attacker.move === 'grab') {
-        this.stats.grabsLanded++;
         this.setCallout(brokeGuard ? 'GUARD BREAK THROW!' : 'SHOULDER THROW!', 'amber', 0.8);
       } else if (isPunish) {
-        this.stats.punishesLanded++;
         if (attacker.move !== 'finisher') {
           this.setCallout('PUNISH!', 'amber', 0.72);
         }
@@ -808,6 +914,30 @@ export class ShadowClashEngine {
         this.setCallout('CYCLONE FINISHER!', 'amber', 0.82);
       }
     }
+
+    const evtType =
+      defender.health <= 0
+        ? 'ko'
+        : attacker.move === 'finisher' || attacker.move === 'combo_finisher'
+        ? 'finisher'
+        : attacker.move === 'special'
+        ? 'special'
+        : attacker.move === 'counter'
+        ? 'counter'
+        : attacker.move === 'grab'
+        ? 'grab'
+        : 'hit';
+    this.statsTracker.recordCombatEvent({
+      round: this.round,
+      timestamp: this.elapsed,
+      actor: attacker.id,
+      eventType: evtType,
+      moveLabel: frame.label,
+      damage: dmg,
+      detail: `${attacker.id === 'hero' ? 'Hero' : 'AI'} landed ${frame.label}${
+        attacker.comboCount >= 2 ? ` (${attacker.comboCount}x combo)` : ''
+      }${isPunish ? ' · Punish' : ''}`,
+    });
 
     this.vfx.spawnHitSparks(hitX, hitY, hitZ, frame.isHeavy, false);
     this.sound.playHit(
@@ -876,22 +1006,33 @@ export class ShadowClashEngine {
           ? 'rival'
           : 'draw';
 
-      // Record completed match in AI cross-match comparison log
+      // Record completed match in persistent cross-match history
+      const statsSnap = this.statsTracker.getSnapshot();
       const telemetry = this.ai.getTelemetry(this.round);
       const nextNum =
         this.matchHistory.length > 0 ? this.matchHistory[0].matchNumber + 1 : 1;
       const entry: MatchComparisonRecord = {
+        matchId: `SC-${String(nextNum).padStart(4, '0')}`,
         matchNumber: nextNum,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         difficulty: this.difficulty,
         winner: this.winner,
         score: `${this.heroRoundsWon} - ${this.rivalRoundsWon}`,
         adaptationLevel: telemetry.adaptationLevel,
+        playerAccuracyPct: statsSnap.accuracyPct,
+        playerSuccessRatePct: telemetry.playerSuccessRatePct,
+        aiDefensePct: telemetry.aiDefenseCombinedPct,
         aiBlockSuccessPct: telemetry.aiBlockSuccessPct,
         aiDodgeSuccessPct: telemetry.aiDodgeSuccessPct,
         aiCounterSuccessPct: telemetry.aiCounterSuccessPct,
-        playerSuccessRatePct: telemetry.playerSuccessRatePct,
+        mostCommonPlayerAttack: this.ai.getMostCommonPlayerAttackLabel(),
+        strategyChangesSummary: this.ai.getStrategyEvolutionSummary(),
+        damageDealt: statsSnap.damageDealt,
+        maxCombo: statsSnap.maxCombo,
+        hitsLanded: statsSnap.hitsLanded,
+        attacksAttempted: statsSnap.attacksAttempted,
       };
-      this.matchHistory = [entry, ...this.matchHistory].slice(0, 10);
+      this.matchHistory = [entry, ...this.matchHistory].slice(0, 15);
       this.saveMatchHistory();
 
       this.sound.playResult(this.winner === 'hero');
@@ -935,11 +1076,40 @@ export class ShadowClashEngine {
     if (this.isAttackMove(f.move)) {
       const frame = MOVE_DATA[f.move];
       if (f.bufferedAttack && f.moveTime >= frame.startup + frame.active * 0.85) {
+        if (!f.hitApplied) {
+          f.hitApplied = true;
+          if (f.id === 'hero') {
+            this.statsTracker.recordAttackMissed();
+            this.ai.recordPlayerAttackOutcome('whiffed');
+          }
+        }
         const next = f.bufferedAttack;
         this.startAttack(f, other, next);
       } else if (f.moveTime >= f.moveDuration) {
-        if (!f.hitApplied && f.id === 'hero') {
-          this.ai.recordPlayerAttackOutcome('whiffed');
+        if (!f.hitApplied) {
+          if (f.id === 'hero') {
+            this.statsTracker.recordAttackMissed();
+            this.ai.recordPlayerAttackOutcome('whiffed');
+            this.statsTracker.recordCombatEvent({
+              round: this.round,
+              timestamp: this.elapsed,
+              actor: 'hero',
+              eventType: 'whiff',
+              moveLabel: frame.label,
+              damage: 0,
+              detail: `Hero ${frame.label} whiffed`,
+            });
+          } else {
+            if (other.move === 'dodge' && !other.dodgeEvaded) {
+              other.dodgeEvaded = true;
+              this.statsTracker.recordDodgeSuccess();
+              this.setCallout('EVADED!', 'cyan', 0.55);
+            }
+            if (f.move === 'counter') this.ai.recordCounterOutcome(false);
+            else if (f.move === 'grab') this.ai.resolveDecisionOutcome('grab', false);
+            else if (f.move === 'light_punch') this.ai.resolveDecisionOutcome('interrupt', false);
+            else this.ai.resolveDecisionOutcome('attack', false);
+          }
         }
         f.move = 'idle';
         f.moveTime = 0;
@@ -1384,7 +1554,8 @@ export class ShadowClashEngine {
       aiStrategyLabel: this.lastAiStrategy,
       aiTelemetry: this.ai.getTelemetry(this.round),
       matchHistory: [...this.matchHistory],
-      stats: { ...this.stats },
+      combatEvents: this.statsTracker.getCombatEvents(),
+      stats: this.statsTracker.getSnapshot(),
       muted: this.sound.isMuted(),
     });
   }

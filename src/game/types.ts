@@ -316,15 +316,47 @@ export interface FighterHudState {
   move: MoveType;
 }
 
+export interface CombatEventLogEntry {
+  id: number;
+  round: number;
+  timestamp: number;
+  actor: FighterId;
+  eventType:
+    | 'hit'
+    | 'blocked'
+    | 'perfect_block'
+    | 'dodge_win'
+    | 'dodge_fail'
+    | 'whiff'
+    | 'counter'
+    | 'grab'
+    | 'special'
+    | 'finisher'
+    | 'ko';
+  moveLabel: string;
+  damage: number;
+  detail: string;
+}
+
 export interface MatchStats {
+  attacksAttempted: number;
   hitsLanded: number;
-  maxCombo: number;
-  countersLanded: number;
-  perfectBlocks: number;
-  punishesLanded: number;
-  grabsLanded: number;
-  blocksSuccess: number;
+  blockedByOpponent: number;
+  missedAttacks: number;
   damageDealt: number;
+  maxCombo: number;
+  totalCombos: number;
+  perfectBlocks: number;
+  normalBlocks: number;
+  blocksSuccess: number;
+  successfulDodges: number;
+  failedDodges: number;
+  countersLanded: number;
+  grabsLanded: number;
+  punishesLanded: number;
+  specialAttacks: number;
+  finishingMoves: number;
+  accuracyPct: number;
 }
 
 export interface AttackDistributionEntry {
@@ -333,12 +365,26 @@ export interface AttackDistributionEntry {
   pct: number;
 }
 
+export interface AIProbabilitySnapshot {
+  blockPct: number;
+  dodgePct: number;
+  counterPct: number;
+}
+
+export type AIDecisionOutcome = 'pending' | 'success' | 'failed';
+
 export interface AIDecisionLogEntry {
+  id: number;
   timestamp: number;
   round: number;
+  playerPattern: string;
+  prevProbs: AIProbabilitySnapshot;
+  newProbs: AIProbabilitySnapshot;
+  selectedAction: string;
   decision: string;
   previousDecision: string;
   reason: string;
+  outcome: AIDecisionOutcome;
 }
 
 export interface RoundStrategySnapshot {
@@ -357,6 +403,7 @@ export interface AdaptationBreakdown {
   patternStrengthPct: number;
   roundMaturityPct: number;
   formulaNote: string;
+  calculationText: string;
 }
 
 export interface BeforeAfterMetrics {
@@ -369,10 +416,15 @@ export interface BeforeAfterMetrics {
 }
 
 export interface AITestingTelemetry {
+  // Adaptation score & transparent breakdown
   adaptationLevel: number; // 0..100 (never fabricated; 0 when no samples)
   adaptationPhaseLabel: string;
   adaptationBreakdown: AdaptationBreakdown;
+
+  // 1. Observed Player Behavior
   detectedPatternLabel: string;
+  mostCommonPlayerAttack: string;
+  strategyEvolutionSummary: string;
   topSequenceLabel: string;
   sequenceRepeatCount: number;
   preferredDistance: number;
@@ -382,7 +434,18 @@ export interface AITestingTelemetry {
   playerSuccessRatePct: number;
   successfulPlayerAttacks: number;
   totalPlayerAttacks: number;
-  // AI defense & counter rates (attempted + actual outcome success)
+  attackDistribution: AttackDistributionEntry[];
+
+  // 2. Predicted Player Behavior
+  predictedNextAttackLabel: string;
+  predictedNextConfidencePct: number;
+  predictedIntentLabel: string;
+
+  // 3. AI Probability Adjustments
+  beforeAfter: BeforeAfterMetrics;
+  roundStrategies: RoundStrategySnapshot[];
+
+  // 4. Actual Combat Outcomes
   aiIncomingThreats: number;
   aiBlocksPerformed: number;
   aiBlocksSucceeded: number;
@@ -397,9 +460,10 @@ export interface AITestingTelemetry {
   aiCountersLanded: number;
   aiCounterAttemptPct: number;
   aiCounterSuccessPct: number;
-  beforeAfter: BeforeAfterMetrics;
-  roundStrategies: RoundStrategySnapshot[];
-  attackDistribution: AttackDistributionEntry[];
+  aiDefenseCombinedPct: number;
+  decisionSuccessCount: number;
+  decisionFailureCount: number;
+  decisionSuccessRatePct: number;
   recentDecisions: AIDecisionLogEntry[];
 }
 
@@ -408,30 +472,50 @@ export interface AIComparisonTestResult {
   title: string;
   inputSummary: string;
   difficulty: Difficulty;
+  seed: number;
+  reproducibleVerified: boolean;
   adaptationLevel: number;
+  adaptationCalculation: string;
   detectedPattern: string;
   topSequence: string;
+  attacksRecognized: number;
+  initialProbs: AIProbabilitySnapshot;
+  finalProbs: AIProbabilitySnapshot;
   beforeBlockProbPct: number;
   afterBlockProbPct: number;
   beforeDodgeProbPct: number;
   afterDodgeProbPct: number;
+  blocksSucceeded: number;
+  dodgesSucceeded: number;
   blockAttemptPct: number;
   dodgeAttemptPct: number;
   interruptCount: number;
   counterExecCount: number;
+  countersLanded: number;
+  damagePrevented: number;
   primaryShiftNote: string;
 }
 
 export interface MatchComparisonRecord {
+  matchId: string;
   matchNumber: number;
+  timestamp: string;
   difficulty: Difficulty;
   winner: FighterId | 'draw';
   score: string;
   adaptationLevel: number;
+  playerAccuracyPct: number;
+  playerSuccessRatePct: number;
+  aiDefensePct: number;
   aiBlockSuccessPct: number;
   aiDodgeSuccessPct: number;
   aiCounterSuccessPct: number;
-  playerSuccessRatePct: number;
+  mostCommonPlayerAttack: string;
+  strategyChangesSummary: string;
+  damageDealt: number;
+  maxCombo: number;
+  hitsLanded: number;
+  attacksAttempted: number;
 }
 
 export interface GameHudSnapshot {
@@ -450,6 +534,7 @@ export interface GameHudSnapshot {
   aiStrategyLabel: string;
   aiTelemetry: AITestingTelemetry;
   matchHistory: MatchComparisonRecord[];
+  combatEvents: CombatEventLogEntry[];
   stats: MatchStats;
   muted: boolean;
 }

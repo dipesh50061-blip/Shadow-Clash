@@ -5,24 +5,24 @@ import { VirtualJoystick } from './VirtualJoystick';
 
 interface GameHUDProps {
   hud: GameHudSnapshot;
-  showAiLab: boolean;
+  showAiReport: boolean;
   onMove: (x: number, z: number) => void;
   onAction: (action: 'jump' | 'dodge' | 'block' | AttackKind) => void;
   onBlockHold: (held: boolean) => void;
   onPause: () => void;
   onToggleMute: () => void;
-  onToggleAiLab: () => void;
+  onToggleAiReport: () => void;
 }
 
 export const GameHUD: React.FC<GameHUDProps> = ({
   hud,
-  showAiLab,
+  showAiReport,
   onMove,
   onAction,
   onBlockHold,
   onPause,
   onToggleMute,
-  onToggleAiLab,
+  onToggleAiReport,
 }) => {
   const heroHpPct = Math.max(0, Math.min(100, (hud.hero.health / hud.hero.maxHealth) * 100));
   const rivalHpPct = Math.max(0, Math.min(100, (hud.rival.health / hud.rival.maxHealth) * 100));
@@ -119,11 +119,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
             <button
               type="button"
-              onClick={onToggleAiLab}
-              title="Toggle AI Testing Mode"
-              className={`rounded p-1 transition-colors focus-visible:outline-2 focus-visible:outline-cyan-400 ${
-                showAiLab
-                  ? 'bg-cyan-500/25 text-cyan-300'
+              onClick={onToggleAiReport}
+              title="AI Intelligence Report"
+              className={`rounded p-1 transition-colors focus-visible:outline-2 focus-visible:outline-amber-400 ${
+                showAiReport
+                  ? 'bg-amber-500/25 text-amber-300'
                   : 'text-slate-300 hover:bg-white/10 hover:text-white'
               }`}
             >
