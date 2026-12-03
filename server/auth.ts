@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import type { AuthUser, ServerUserRecord, UserRole } from './securityTypes.ts';
 import { getClientIp } from './rateLimit.ts';
+import type { ServerSecurityStore } from './store.ts';
 import { securityStore } from './store.ts';
 
 declare global {
@@ -36,6 +37,9 @@ export function hashPassword(password: string): string {
   return `${salt}:${derived}`;
 }
 
+// Constant-time dummy hash for anti-enumeration on missing user logins
+const DUMMY_PASSWORD_HASH = hashPassword('ShadowClashDummyTimingGuard!1');
+
 export function verifyPassword(password: string, storedHash: string): boolean {
   const parts = storedHash.split(':');
   if (parts.length !== 2) return false;
@@ -45,6 +49,10 @@ export function verifyPassword(password: string, storedHash: string): boolean {
   const actual = crypto.scryptSync(password, salt, 64);
   if (expected.length !== actual.length) return false;
   return crypto.timingSafeEqual(expected, actual);
+}
+
+export function verifyDummyPassword(password: string): void {
+  verifyPassword(password, DUMMY_PASSWORD_HASH);
 }
 
 export function isEnvAdminPasscodeConfigured(): boolean {
@@ -118,7 +126,8 @@ export function issueSessionToken(user: AuthUser): { token: string; expiresAt: n
 }
 
 export function verifySessionToken(
-  token: string
+  token: string,
+  store: ServerSecurityStore = securityStore
 ): { user: AuthUser; jti: string; exp: number } | null {
   const claims = verifyHmacPayload<TokenClaims>(token);
   if (!claims) return null;
@@ -132,7 +141,7 @@ export function verifySessionToken(
     return null;
   }
   if (claims.exp <= Date.now()) return null;
-  if (securityStore.isTokenRevoked(claims.jti)) return null;
+  if (store.isTokenRevoked(claims.jti)) return null;
 
   return {
     user: {
@@ -145,41 +154,49 @@ export function verifySessionToken(
   };
 }
 
-export function requireAuth(req: Request, res: Response, next: NextFunction) {
-  const header = req.headers.authorization;
-  if (!header || !header.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Authentication required.' });
-    return;
-  }
-  const token = header.slice('Bearer '.length).trim();
-  const verified = verifySessionToken(token);
-  if (!verified) {
-    res.status(401).json({ error: 'Invalid or expired session token.' });
-    return;
-  }
-  req.authUser = verified.user;
-  req.authTokenJti = verified.jti;
-  req.authTokenExp = verified.exp;
-  next();
+export function createAuthMiddleware(store: ServerSecurityStore = securityStore) {
+  const requireAuth = (req: Request, res: Response, next: NextFunction) => {
+    const header = req.headers.authorization;
+    if (!header || !header.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const token = header.slice('Bearer '.length).trim();
+    const verified = verifySessionToken(token, store);
+    if (!verified) {
+      res.status(401).json({ error: 'Invalid or expired session token.' });
+      return;
+    }
+    req.authUser = verified.user;
+    req.authTokenJti = verified.jti;
+    req.authTokenExp = verified.exp;
+    next();
+  };
+
+  const requireAdmin = (req: Request, res: Response, next: NextFunction) => {
+    if (!req.authUser) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (req.authUser.role !== 'admin') {
+      store.recordAdminAccess(
+        `${req.authUser.username}@${getClientIp(req)}`,
+        `${req.method} ${req.originalUrl}`,
+        true
+      );
+      res.status(403).json({ error: 'Administrator privileges required.' });
+      return;
+    }
+    store.recordAdminAccess(req.authUser.username, `${req.method} ${req.originalUrl}`, false);
+    next();
+  };
+
+  return { requireAuth, requireAdmin };
 }
 
-export function requireAdmin(req: Request, res: Response, next: NextFunction) {
-  if (!req.authUser) {
-    res.status(401).json({ error: 'Authentication required.' });
-    return;
-  }
-  if (req.authUser.role !== 'admin') {
-    securityStore.recordAdminAccess(
-      `${req.authUser.username}@${getClientIp(req)}`,
-      `${req.method} ${req.originalUrl}`,
-      true
-    );
-    res.status(403).json({ error: 'Administrator privileges required.' });
-    return;
-  }
-  securityStore.recordAdminAccess(req.authUser.username, `${req.method} ${req.originalUrl}`, false);
-  next();
-}
+const defaultAuth = createAuthMiddleware(securityStore);
+export const requireAuth = defaultAuth.requireAuth;
+export const requireAdmin = defaultAuth.requireAdmin;
 
 export function validateUsername(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
@@ -192,6 +209,13 @@ export function validatePassword(raw: unknown, minLen = 8): string | null {
   if (typeof raw !== 'string') return null;
   if (raw.length < minLen || raw.length > 128) return null;
   return raw;
+}
+
+export function validateRegistrationPassword(raw: unknown): string | null {
+  const pwd = validatePassword(raw, 8);
+  if (!pwd) return null;
+  if (!/[a-zA-Z]/.test(pwd) || !/[0-9]/.test(pwd)) return null;
+  return pwd;
 }
 
 export function createPlayerRecord(username: string, password: string): ServerUserRecord {

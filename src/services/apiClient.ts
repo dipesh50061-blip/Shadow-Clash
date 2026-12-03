@@ -1,5 +1,11 @@
-import type { CombatEvent, Difficulty, FighterId, RoundSummaryRecord } from '../game/types';
-import type { AIComparisonTestResult } from '../game/types';
+import type { CompactCombatEventTuple } from '../game/combatEvents';
+import type {
+  AIComparisonTestResult,
+  CombatEvent,
+  Difficulty,
+  FighterId,
+  RoundSummaryRecord,
+} from '../game/types';
 
 export type UserRole = 'player' | 'admin';
 
@@ -47,7 +53,24 @@ export interface VerifiedMatchRecord {
   strategyChangesSummary: string;
   xpEarned: number;
   validationPassed: boolean;
+  eventCount?: number;
   roundSummaries: RoundSummaryRecord[];
+}
+
+export interface PaginatedMatchesResponse {
+  matches: VerifiedMatchRecord[];
+  page: number;
+  limit: number;
+  total: number;
+  hasMore: boolean;
+}
+
+export interface PaginatedMatchEventsResponse {
+  events: CombatEvent[];
+  page: number;
+  limit: number;
+  total: number;
+  hasMore: boolean;
 }
 
 export interface LeaderboardEntry {
@@ -67,6 +90,16 @@ export interface SecurityAlertDto {
   category: 'auth_failure' | 'rate_limit' | 'match_integrity' | 'admin_access' | 'usage_threshold';
   message: string;
   actor: string;
+}
+
+export interface AdminAuditLogDto {
+  id: string;
+  timestamp: number;
+  adminId: string;
+  adminUsername: string;
+  action: string;
+  target: string;
+  detail: string;
 }
 
 export interface UsageMetricsDto {
@@ -92,6 +125,7 @@ export interface DifficultyOverrideDto {
 export interface AdminOverviewResponse {
   metrics: UsageMetricsDto;
   alerts: SecurityAlertDto[];
+  auditLogs: AdminAuditLogDto[];
   players: VerifiedPlayerProfile[];
   aiProfiles: Record<Difficulty, DifficultyOverrideDto & { comboDepth: number; whiffPunishBase: number }>;
   aiOverrides: Partial<Record<Difficulty, DifficultyOverrideDto>>;
@@ -252,8 +286,22 @@ export async function fetchPlayerProfile(): Promise<ApiResult<{ profile: Verifie
   return apiRequest('/player/profile', { auth: true });
 }
 
-export async function fetchPlayerMatches(): Promise<ApiResult<{ matches: VerifiedMatchRecord[] }>> {
-  return apiRequest('/player/matches', { auth: true });
+export async function fetchPlayerMatches(
+  page = 1,
+  limit = 15
+): Promise<ApiResult<PaginatedMatchesResponse>> {
+  return apiRequest(`/player/matches?page=${page}&limit=${limit}`, { auth: true });
+}
+
+export async function fetchMatchEvents(
+  matchId: string,
+  page = 1,
+  limit = 50
+): Promise<ApiResult<PaginatedMatchEventsResponse>> {
+  return apiRequest(
+    `/player/matches/${encodeURIComponent(matchId)}/events?page=${page}&limit=${limit}`,
+    { auth: true }
+  );
 }
 
 export async function startServerMatch(
@@ -266,15 +314,26 @@ export async function startServerMatch(
   });
 }
 
+export async function uploadMatchEventBatch(
+  matchToken: string,
+  compactEvents: CompactCombatEventTuple[]
+): Promise<ApiResult<{ matchId: string; storedCount: number; maxSeq: number }>> {
+  return apiRequest('/matches/events', {
+    method: 'POST',
+    auth: true,
+    body: { matchToken, compactEvents },
+  });
+}
+
 export interface SubmitMatchPayload {
   matchToken: string;
-  events: CombatEvent[];
   adaptationLevel: number;
   aiDefensePct: number | null;
   aiBlockSuccessPct: number | null;
   aiDodgeSuccessPct: number | null;
   aiCounterSuccessPct: number | null;
   strategyChangesSummary: string;
+  compactEvents?: CompactCombatEventTuple[];
 }
 
 export async function submitServerMatch(

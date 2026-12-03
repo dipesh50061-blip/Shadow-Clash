@@ -4,9 +4,11 @@ import { AccountModalTab, AuthAccountModal } from './components/AuthAccountModal
 import { DeveloperConsole } from './components/DeveloperConsole';
 import { GameHUD } from './components/GameHUD';
 import { GameMenus, MatchVerificationUiState } from './components/GameMenus';
+import { toCompactEventTuple } from './game/combatEvents';
 import { MatchCompletionPayload, ShadowClashEngine } from './game/engine';
 import {
   AttackKind,
+  CombatEvent,
   CORE_ATTACK_TYPES,
   Difficulty,
   GameHudSnapshot,
@@ -22,6 +24,7 @@ import {
   setOnUnauthorizedHandler,
   startServerMatch,
   submitServerMatch,
+  uploadMatchEventBatch,
   VerifiedMatchRecord,
   VerifiedPlayerProfile,
 } from './services/apiClient';
@@ -218,6 +221,9 @@ export default function App() {
   const authUserRef = useRef<AuthUser | null>(null);
   authUserRef.current = authUser;
   const pendingMatchTokenRef = useRef<string | null>(null);
+  const pendingMatchStartPromiseRef = useRef<Promise<string | null> | null>(null);
+  const flushedSeqRef = useRef<number>(0);
+  const uploadChainRef = useRef<Promise<boolean>>(Promise.resolve(true));
 
   useEffect(() => {
     setOnUnauthorizedHandler(() => {
@@ -225,6 +231,7 @@ export default function App() {
       setPlayerProfile(null);
       setShowDevConsole(false);
       pendingMatchTokenRef.current = null;
+      pendingMatchStartPromiseRef.current = null;
     });
     return () => setOnUnauthorizedHandler(null);
   }, []);
@@ -234,63 +241,122 @@ export default function App() {
     engineRef.current?.setInputSuspended(anyModalOpen);
   }, [showAiReport, showDevConsole, accountModalTab]);
 
+  const enqueueCompactEventFlush = useCallback((eventsSnapshot: CombatEvent[]): Promise<boolean> => {
+    const nextChain = uploadChainRef.current.then(async (prevOk) => {
+      if (!prevOk) return false;
+      const token =
+        pendingMatchTokenRef.current ??
+        (pendingMatchStartPromiseRef.current ? await pendingMatchStartPromiseRef.current : null);
+      if (!token) return false;
+
+      const unsent = eventsSnapshot.filter((e) => e.seq > flushedSeqRef.current);
+      if (unsent.length === 0) return true;
+
+      const CHUNK_SIZE = 120; // ~3.6KB per request (well under 64KB limit)
+      for (let i = 0; i < unsent.length; i += CHUNK_SIZE) {
+        const chunk = unsent.slice(i, i + CHUNK_SIZE);
+        const res = await uploadMatchEventBatch(
+          token,
+          chunk.map((e) => toCompactEventTuple(e))
+        );
+        if (!res.ok) {
+          return false;
+        }
+        flushedSeqRef.current = chunk[chunk.length - 1].seq;
+      }
+      return true;
+    });
+    uploadChainRef.current = nextChain;
+    return nextChain;
+  }, []);
+
   const handleEngineMatchStarted = useCallback((difficulty: Difficulty) => {
     pendingMatchTokenRef.current = null;
+    pendingMatchStartPromiseRef.current = null;
+    flushedSeqRef.current = 0;
+    uploadChainRef.current = Promise.resolve(true);
+
     if (authUserRef.current?.role === 'player') {
       setMatchVerification({ status: 'idle' });
-      void startServerMatch(difficulty).then((res) => {
+      pendingMatchStartPromiseRef.current = startServerMatch(difficulty).then((res) => {
         if (res.ok && res.data) {
           pendingMatchTokenRef.current = res.data.matchToken;
+          return res.data.matchToken;
         }
+        return null;
       });
     } else {
       setMatchVerification({ status: 'practice' });
     }
   }, []);
 
-  const handleEngineMatchCompleted = useCallback((payload: MatchCompletionPayload) => {
-    const user = authUserRef.current;
-    const token = pendingMatchTokenRef.current;
-    pendingMatchTokenRef.current = null;
+  const handleEngineRoundCompleted = useCallback(
+    (eventsSnapshot: CombatEvent[]) => {
+      if (authUserRef.current?.role === 'player') {
+        void enqueueCompactEventFlush(eventsSnapshot);
+      }
+    },
+    [enqueueCompactEventFlush]
+  );
 
-    if (!user || user.role !== 'player' || !token) {
-      setMatchVerification({ status: 'practice' });
-      return;
-    }
-
-    setMatchVerification({ status: 'verifying' });
-    void submitServerMatch({
-      matchToken: token,
-      events: payload.events,
-      adaptationLevel: payload.adaptationLevel,
-      aiDefensePct: payload.aiDefensePct,
-      aiBlockSuccessPct: payload.aiBlockSuccessPct,
-      aiDodgeSuccessPct: payload.aiDodgeSuccessPct,
-      aiCounterSuccessPct: payload.aiCounterSuccessPct,
-      strategyChangesSummary: payload.strategyChangesSummary,
-    }).then((res) => {
-      if (!res.ok || !res.data) {
-        setMatchVerification({
-          status: 'rejected',
-          message: res.error ?? 'Match verification failed.',
-        });
+  const handleEngineMatchCompleted = useCallback(
+    (payload: MatchCompletionPayload) => {
+      const user = authUserRef.current;
+      if (!user || user.role !== 'player') {
+        setMatchVerification({ status: 'practice' });
         return;
       }
 
-      setPlayerProfile(res.data.profile);
-      setMatchVerification({
-        status: 'verified',
-        xpEarned: res.data.record.xpEarned,
-      });
+      setMatchVerification({ status: 'verifying' });
+      void (async () => {
+        const eventsUploaded = await enqueueCompactEventFlush(payload.events);
+        const token = pendingMatchTokenRef.current;
+        pendingMatchTokenRef.current = null;
+        pendingMatchStartPromiseRef.current = null;
 
-      const verifiedEntry = mapVerifiedRecordToHistory(
-        res.data.record,
-        0,
-        res.data.profile.matchesPlayed
-      );
-      engineRef.current?.replaceMatchHistoryEntry(payload.localMatchId, verifiedEntry);
-    });
-  }, []);
+        if (!token || !eventsUploaded) {
+          setMatchVerification({
+            status: 'rejected',
+            message: 'Unable to upload combat event log for verification.',
+          });
+          return;
+        }
+
+        // Compact summary payload (~400 bytes) — detailed events already persisted in DB
+        const res = await submitServerMatch({
+          matchToken: token,
+          adaptationLevel: payload.adaptationLevel,
+          aiDefensePct: payload.aiDefensePct,
+          aiBlockSuccessPct: payload.aiBlockSuccessPct,
+          aiDodgeSuccessPct: payload.aiDodgeSuccessPct,
+          aiCounterSuccessPct: payload.aiCounterSuccessPct,
+          strategyChangesSummary: payload.strategyChangesSummary,
+        });
+
+        if (!res.ok || !res.data) {
+          setMatchVerification({
+            status: 'rejected',
+            message: res.error ?? 'Match verification failed.',
+          });
+          return;
+        }
+
+        setPlayerProfile(res.data.profile);
+        setMatchVerification({
+          status: 'verified',
+          xpEarned: res.data.record.xpEarned,
+        });
+
+        const verifiedEntry = mapVerifiedRecordToHistory(
+          res.data.record,
+          0,
+          res.data.profile.matchesPlayed
+        );
+        engineRef.current?.replaceMatchHistoryEntry(payload.localMatchId, verifiedEntry);
+      })();
+    },
+    [enqueueCompactEventFlush]
+  );
 
   useEffect(() => {
     const container = canvasMountRef.current;
@@ -304,6 +370,7 @@ export default function App() {
         },
         {
           onMatchStarted: handleEngineMatchStarted,
+          onRoundCompleted: handleEngineRoundCompleted,
           onMatchCompleted: handleEngineMatchCompleted,
         }
       );
@@ -318,7 +385,7 @@ export default function App() {
       );
       return undefined;
     }
-  }, [handleEngineMatchStarted, handleEngineMatchCompleted]);
+  }, [handleEngineMatchStarted, handleEngineRoundCompleted, handleEngineMatchCompleted]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -343,15 +410,16 @@ export default function App() {
     if (user.role === 'player') {
       const [profRes, matchesRes] = await Promise.all([
         fetchPlayerProfile(),
-        fetchPlayerMatches(),
+        fetchPlayerMatches(1, 15),
       ]);
       if (profRes.ok && profRes.data) {
         setPlayerProfile(profRes.data.profile);
       }
       if (matchesRes.ok && matchesRes.data) {
         const list = matchesRes.data.matches;
+        const total = matchesRes.data.total || list.length;
         engineRef.current?.setMatchHistory(
-          list.map((m, idx) => mapVerifiedRecordToHistory(m, idx, list.length))
+          list.map((m, idx) => mapVerifiedRecordToHistory(m, idx, total))
         );
       }
     } else {

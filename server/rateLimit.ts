@@ -48,10 +48,12 @@ export interface RateLimiterOptions {
   windowMs: number;
   maxRequests: number;
   keyFn?: (req: Request) => string;
+  store?: typeof securityStore;
 }
 
 export function createSlidingRateLimiter(opts: RateLimiterOptions) {
   const buckets = new Map<string, WindowBucket>();
+  const targetStore = opts.store ?? securityStore;
 
   return (req: Request, res: Response, next: NextFunction) => {
     const now = Date.now();
@@ -71,7 +73,7 @@ export function createSlidingRateLimiter(opts: RateLimiterOptions) {
       const oldest = bucket.timestamps[0] ?? now;
       const retryAfterSec = Math.max(1, Math.ceil((oldest + opts.windowMs - now) / 1000));
       res.setHeader('Retry-After', String(retryAfterSec));
-      securityStore.recordRateLimitHit(key, `${opts.name}:${req.path}`);
+      targetStore.recordRateLimitHit(key, `${opts.name}:${req.path}`);
       res.status(429).json({
         error: 'Too many requests. Please wait briefly before trying again.',
         retryAfterSec,

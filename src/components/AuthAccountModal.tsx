@@ -395,7 +395,9 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
                         placeholder={
-                          authMode === 'register' ? 'Minimum 8 characters' : 'Enter password'
+                          authMode === 'register'
+                            ? 'Min 8 chars with letter & number'
+                            : 'Enter password'
                         }
                         className="w-full rounded-md border border-white/15 bg-[#080d16] px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
                       />

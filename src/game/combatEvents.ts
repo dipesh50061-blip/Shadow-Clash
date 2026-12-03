@@ -38,6 +38,158 @@ export function isSuccessfulHitEventType(type: CombatEventType): boolean {
   return HIT_EVENT_TYPES.has(type);
 }
 
+export const COMBAT_EVENT_TYPES: readonly CombatEventType[] = [
+  'ATTACK_STARTED',
+  'ATTACK_HIT',
+  'ATTACK_MISSED',
+  'BLOCK_SUCCESS',
+  'BLOCK_FAILED',
+  'DODGE_SUCCESS',
+  'DODGE_FAILED',
+  'COUNTER_SUCCESS',
+  'THROW_SUCCESS',
+  'SPECIAL_HIT',
+  'FINISHER_HIT',
+  'DAMAGE_APPLIED',
+  'ROUND_COMPLETED',
+] as const;
+
+const EVENT_TYPE_TO_INDEX = new Map<CombatEventType, number>(
+  COMBAT_EVENT_TYPES.map((t, i) => [t, i])
+);
+const ATTACK_TYPE_TO_INDEX = new Map<AttackKind, number>(
+  ALL_ATTACK_TYPES.map((k, i) => [k, i])
+);
+
+/**
+ * Compact 10-element tuple removing duplicated matchId, defenderId, string prefixes, and prose:
+ * [seq, round, typeIdx, attackerBit, attackIdx, tsCenti, dmgTenths, attackSeq, comboCount, flags]
+ */
+export type CompactCombatEventTuple = [
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+];
+
+function extractSeqFromEventId(eventId?: string): number {
+  if (!eventId) return 0;
+  const lastDash = eventId.lastIndexOf('-');
+  if (lastDash < 0) return 0;
+  const n = Number(eventId.slice(lastDash + 1));
+  return Number.isInteger(n) && n > 0 ? n : 0;
+}
+
+export function toCompactEventTuple(evt: CombatEvent): CompactCombatEventTuple {
+  const typeIdx = EVENT_TYPE_TO_INDEX.get(evt.type) ?? 0;
+  const attackerBit = evt.attackerId === 'hero' ? 0 : 1;
+  const attackIdx =
+    evt.attackType === 'none' ? -1 : (ATTACK_TYPE_TO_INDEX.get(evt.attackType) ?? -1);
+  const tsCenti = Math.max(0, Math.round(evt.timestamp * 100));
+  const dmgTenths = Math.max(0, Math.round(evt.damage * 10));
+  const attackSeq = extractSeqFromEventId(evt.attackEventId);
+  const comboCount = evt.comboCount && evt.comboCount > 0 ? Math.floor(evt.comboCount) : 0;
+  let flags = 0;
+  if (evt.isPerfectBlock) flags |= 1;
+  if (evt.isPunish) flags |= 2;
+  if (evt.roundWinner === 'hero') flags |= 4;
+  else if (evt.roundWinner === 'rival') flags |= 8;
+  else if (evt.roundWinner === 'draw') flags |= 16;
+
+  return [
+    evt.seq,
+    evt.round,
+    typeIdx,
+    attackerBit,
+    attackIdx,
+    tsCenti,
+    dmgTenths,
+    attackSeq,
+    comboCount,
+    flags,
+  ];
+}
+
+export function fromCompactEventTuple(
+  tuple: unknown,
+  matchId: string
+): CombatEvent | null {
+  if (!Array.isArray(tuple) || tuple.length !== 10) return null;
+  const [seq, round, typeIdx, attackerBit, attackIdx, tsCenti, dmgTenths, attackSeq, comboCount, flags] =
+    tuple;
+
+  if (
+    !Number.isInteger(seq) ||
+    seq < 1 ||
+    seq > 10000 ||
+    !Number.isInteger(round) ||
+    round < 1 ||
+    round > 3 ||
+    !Number.isInteger(typeIdx) ||
+    typeIdx < 0 ||
+    typeIdx >= COMBAT_EVENT_TYPES.length ||
+    (attackerBit !== 0 && attackerBit !== 1) ||
+    !Number.isInteger(attackIdx) ||
+    attackIdx < -1 ||
+    attackIdx >= ALL_ATTACK_TYPES.length ||
+    !Number.isInteger(tsCenti) ||
+    tsCenti < 0 ||
+    tsCenti > 60000 ||
+    !Number.isInteger(dmgTenths) ||
+    dmgTenths < 0 ||
+    dmgTenths > 1000 ||
+    !Number.isInteger(attackSeq) ||
+    attackSeq < 0 ||
+    attackSeq > 10000 ||
+    !Number.isInteger(comboCount) ||
+    comboCount < 0 ||
+    comboCount > 200 ||
+    !Number.isInteger(flags) ||
+    flags < 0 ||
+    flags > 31
+  ) {
+    return null;
+  }
+
+  const type = COMBAT_EVENT_TYPES[typeIdx];
+  const attackerId: FighterId = attackerBit === 0 ? 'hero' : 'rival';
+  const defenderId: FighterId = attackerId === 'hero' ? 'rival' : 'hero';
+  const attackType: AttackKind | 'none' =
+    attackIdx === -1 ? 'none' : ALL_ATTACK_TYPES[attackIdx];
+  const timestamp = Number((tsCenti / 100).toFixed(2));
+  const damage = Number((dmgTenths / 10).toFixed(1));
+  const roundWinner: FighterId | 'draw' | undefined =
+    flags & 4 ? 'hero' : flags & 8 ? 'rival' : flags & 16 ? 'draw' : undefined;
+
+  return {
+    eventId: `EVT-${matchId}-${seq}`,
+    seq,
+    matchId,
+    round,
+    attackerId,
+    defenderId,
+    attackType,
+    timestamp,
+    damage,
+    attackEventId: attackSeq > 0 ? `EVT-${matchId}-${attackSeq}` : undefined,
+    comboCount: comboCount > 0 ? comboCount : undefined,
+    isPerfectBlock: (flags & 1) !== 0 ? true : undefined,
+    isPunish: (flags & 2) !== 0 ? true : undefined,
+    roundWinner,
+    detail:
+      attackType === 'none'
+        ? `${type} (R${round})`
+        : `${attackerId === 'hero' ? 'Hero' : 'AI'} ${type.toLowerCase()} · ${MOVE_DATA[attackType].label}`,
+    type,
+  };
+}
+
 /**
  * Single authoritative Combat Event System.
  * Every combat interaction emits uniquely identified events here; all live HUD,

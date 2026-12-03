@@ -90,13 +90,15 @@ export function verifyAndComputeMatchRecord(input: {
   aiCounterSuccessPct: unknown;
   strategyChangesSummary: unknown;
 }): MatchVerificationResult | MatchVerificationFailure {
-  if (!Array.isArray(input.events) || input.events.length === 0 || input.events.length > 1200) {
-    return { ok: false, reason: 'Match event log missing or exceeds bounds (1..1200).' };
+  if (!Array.isArray(input.events) || input.events.length === 0 || input.events.length > 2400) {
+    return { ok: false, reason: 'Match event log missing or exceeds bounds (1..2400).' };
   }
 
   const seenEventIds = new Set<string>();
   const pendingAttacks = new Map<string, { attackerId: FighterId; attackType: AttackKind; round: number }>();
   const resolvedAttackIds = new Set<string>();
+  const damageAppliedAttackIds = new Set<string>();
+  const heroHitTimestamps: number[] = [];
   const roundDamageTaken = new Map<number, { hero: number; rival: number; maxTs: number; minTs: number }>();
   const roundStats = new Map<
     number,
@@ -225,6 +227,19 @@ export function verifyAndComputeMatchRecord(input: {
         heroMaxCombo = Math.max(heroMaxCombo, comboVal);
         rs.heroHits += 1;
         rs.heroMaxCombo = Math.max(rs.heroMaxCombo, comboVal);
+        heroHitTimestamps.push(raw.timestamp);
+        // Suspicious-score / inhuman hit-rate detection (>8 clean hits inside 1.0s window)
+        let recentCount = 0;
+        for (let k = heroHitTimestamps.length - 1; k >= 0; k--) {
+          if (raw.timestamp - heroHitTimestamps[k] <= 1.0) recentCount++;
+          else break;
+        }
+        if (recentCount > 8) {
+          return {
+            ok: false,
+            reason: `Suspicious hit cadence detected (${recentCount} hits within 1.0s).`,
+          };
+        }
       } else {
         rs.rivalHits += 1;
       }
@@ -232,6 +247,13 @@ export function verifyAndComputeMatchRecord(input: {
       if (raw.attackType === 'none') {
         return { ok: false, reason: 'DAMAGE_APPLIED missing attackType.' };
       }
+      if (!raw.attackEventId || !pendingAttacks.has(raw.attackEventId)) {
+        return { ok: false, reason: `DAMAGE_APPLIED ${raw.eventId} lacks a valid ATTACK_STARTED reference.` };
+      }
+      if (damageAppliedAttackIds.has(raw.attackEventId)) {
+        return { ok: false, reason: `Duplicate DAMAGE_APPLIED for attack ${raw.attackEventId}.` };
+      }
+      damageAppliedAttackIds.add(raw.attackEventId);
       const frame = MOVE_DATA[raw.attackType as AttackKind];
       const maxAllowed = Math.ceil(frame.damage * 1.35);
       if (raw.damage > maxAllowed) {
@@ -341,7 +363,9 @@ export function verifyAndComputeMatchRecord(input: {
   };
 
   const adapt =
-    typeof input.adaptationLevel === 'number' && Number.isFinite(input.adaptationLevel)
+    heroAttempts > 0 &&
+    typeof input.adaptationLevel === 'number' &&
+    Number.isFinite(input.adaptationLevel)
       ? Math.min(100, Math.max(0, Math.round(input.adaptationLevel)))
       : 0;
 
@@ -387,6 +411,7 @@ export function verifyAndComputeMatchRecord(input: {
       strategyChangesSummary: safeStrategySummary,
       xpEarned,
       validationPassed: true,
+      eventCount: input.events.length,
       roundSummaries,
     },
   };

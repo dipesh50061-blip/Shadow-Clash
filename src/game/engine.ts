@@ -43,6 +43,7 @@ export interface MatchCompletionPayload {
 
 export interface EngineCallbacks {
   onMatchStarted?: (difficulty: Difficulty) => void;
+  onRoundCompleted?: (eventsSnapshot: CombatEvent[]) => void;
   onMatchCompleted?: (payload: MatchCompletionPayload) => void;
 }
 
@@ -1077,6 +1078,7 @@ export class ShadowClashEngine {
     } else {
       this.phase = 'round_over';
       this.phaseTimer = 2.5;
+      this.callbacks?.onRoundCompleted?.(this.eventSystem.getAllEvents());
     }
     this.emitHud();
   }

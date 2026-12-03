@@ -49,6 +49,7 @@ export interface VerifiedMatchRecord {
   strategyChangesSummary: string;
   xpEarned: number;
   validationPassed: boolean;
+  eventCount: number;
   roundSummaries: RoundSummaryRecord[];
 }
 
@@ -86,6 +87,16 @@ export interface SecurityAlert {
   category: 'auth_failure' | 'rate_limit' | 'match_integrity' | 'admin_access' | 'usage_threshold';
   message: string;
   actor: string;
+}
+
+export interface AdminAuditLogEntry {
+  id: string;
+  timestamp: number;
+  adminId: string;
+  adminUsername: string;
+  action: string;
+  target: string;
+  detail: string;
 }
 
 export interface UsageMetrics {
