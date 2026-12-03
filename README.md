@@ -202,6 +202,26 @@ Project direction, game concept, feature planning, development decisions, testin
 
 AI tools were used as development assistants, not as replacements for developer decision-making.
 
+## Contributors
+
+| Contributor | Role | Contribution |
+|---|---|---|
+| [Depesh Kumar](https://github.com/dipesh50061-blip) | Creator & Lead Developer | Game concept, architecture, development, integration, and testing |
+
+## AI Tools & Acknowledgements
+
+Shadow Clash was developed with assistance from AI-powered tools.
+
+| Tool | Contribution |
+|---|---|
+| [Google AI Studio](https://aistudio.google.com/) | AI-assisted application development, code generation, debugging, and iterative improvements |
+| [Google Gemini](https://gemini.google.com/) | Technical assistance, problem-solving, implementation guidance, and development support |
+
+These tools supported the development process, while the project direction, design decisions, integration, and testing were managed by the developer.
+
+Special thanks to Google for providing AI tools that helped support the development of Shadow Clash.
+
+
 ## Contributing
 
 Contributions and issue reports are welcome.
