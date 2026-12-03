@@ -203,7 +203,3 @@ Please do not include credentials, private user data, database files, or product
 ## License
 
 No license file is currently included in this repository. Unless a license is added, the source code is not explicitly licensed for redistribution, modification, or reuse. Add a suitable license before accepting external reuse or contributions under defined terms.
-
-## Repository
-
-[https://github.com/dipesh50061-blip/Shadow-Clash](https://github.com/dipesh50061-blip/Shadow-Clash)
