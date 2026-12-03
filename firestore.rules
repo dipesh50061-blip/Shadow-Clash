@@ -1,0 +1,70 @@
+rules_version = '2';
+
+// NOTE: Firebase Firestore is not currently provisioned in this workspace.
+// Active runtime persistence and verification run through the hardened Express
+// backend (`server/store.ts` & `server/app.ts`). If Firestore is added later,
+// deploy these rules to enforce server-authoritative gameplay and strict RBAC.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && request.auth.token.admin == true;
+    }
+
+    // Player profiles: owners can read their own profile and update only safe
+    // cosmetic fields; role, XP, rankTier, wins, losses, and bestCombo are
+    // strictly server-written via Admin SDK.
+    match /players/{playerId} {
+      allow read: if isOwner(playerId) || isAdmin();
+      allow create: if isOwner(playerId)
+        && request.resource.data.role == 'player'
+        && request.resource.data.xp == 0
+        && request.resource.data.wins == 0
+        && request.resource.data.losses == 0
+        && request.resource.data.matchesPlayed == 0
+        && request.resource.data.keys().hasOnly([
+          'username', 'role', 'xp', 'rankTier', 'wins', 'losses', 'draws', 'matchesPlayed', 'bestCombo', 'createdAt'
+        ]);
+      allow update: if isOwner(playerId)
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'role', 'xp', 'rankTier', 'wins', 'losses', 'draws', 'matchesPlayed', 'bestCombo', 'totalDamage'
+        ]);
+      allow delete: if isAdmin();
+    }
+
+    // Verified match records: readable only by owner or admin; writable strictly by server.
+    match /matches/{matchId} {
+      allow read: if isSignedIn() && (resource.data.playerId == request.auth.uid || isAdmin());
+      allow write: if false;
+    }
+
+    // Public verified leaderboard summary: public read, server-only write.
+    match /leaderboard/{entryId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // Security alerts, rate logs, and AI tuning config: admin read-only, server write.
+    match /securityAlerts/{alertId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /aiConfig/{difficulty} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // Default deny for everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

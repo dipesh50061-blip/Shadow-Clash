@@ -9,7 +9,7 @@ import {
   TrendingUp,
   X,
 } from 'lucide-react';
-import { GameHudSnapshot } from '../game/types';
+import { formatPct, GameHudSnapshot } from '../game/types';
 
 interface AIIntelligenceReportModalProps {
   hud: GameHudSnapshot;
@@ -28,10 +28,10 @@ export const AIIntelligenceReportModal: React.FC<AIIntelligenceReportModalProps>
   const hasSamples = t.totalPlayerAttacks > 0;
   const aiDefenseSummary = !hasSamples
     ? 'No attacks observed yet. Start fighting so Vikram can read your timing and react.'
-    : t.aiBlockSuccessPct >= 60
-    ? `Vikram successfully blocked ${t.aiBlockSuccessPct}% of guarded strikes after reading your ${t.detectedPatternLabel.toLowerCase()} rhythm.`
-    : t.aiDodgeSuccessPct >= 50
-    ? `Vikram evaded ${t.aiDodgeSuccessPct}% of his dodge attempts by reading your heavier windups.`
+    : t.aiBlockSuccessPct !== null && t.aiBlockSuccessPct >= 60
+    ? `Vikram successfully blocked ${formatPct(t.aiBlockSuccessPct)} of guarded strikes after reading your ${t.detectedPatternLabel.toLowerCase()} rhythm.`
+    : t.aiDodgeSuccessPct !== null && t.aiDodgeSuccessPct >= 50
+    ? `Vikram evaded ${formatPct(t.aiDodgeSuccessPct)} of his dodge attempts by reading your heavier windups.`
     : `Vikram is actively probing your openings (${t.aiBlocksSucceeded} blocks, ${t.aiDodgesSucceeded} evades so far).`;
 
   return (
@@ -116,16 +116,16 @@ export const AIIntelligenceReportModal: React.FC<AIIntelligenceReportModalProps>
               </h3>
             </div>
             <p className="text-xs leading-relaxed text-slate-400">
-              Share of your last {Math.min(20, t.totalPlayerAttacks)} attacks by strike type. Heavy
-              leaning toward one category makes it easier for Vikram to anticipate and counter you.
+              Full-match strike breakdown across {t.totalPlayerAttacks} attacks using unified attack
+              classifications so Favorite Strike and distribution bars always match.
             </p>
 
             <div className="grid grid-cols-1 gap-4 rounded-lg border border-white/10 bg-[#080d17] p-4 sm:grid-cols-2">
               <div className="space-y-2.5">
                 {t.attackDistribution.map((entry) => (
-                  <div key={entry.category} className="space-y-1">
+                  <div key={entry.attackType} className="space-y-1">
                     <div className="flex justify-between text-xs">
-                      <span className="font-medium text-slate-200">{entry.category}</span>
+                      <span className="font-medium text-slate-200">{entry.label}</span>
                       <span className="font-mono-num text-slate-400">
                         {entry.count} strikes ({entry.pct}%)
                       </span>
@@ -144,7 +144,7 @@ export const AIIntelligenceReportModal: React.FC<AIIntelligenceReportModalProps>
                 <div>
                   <div className="text-slate-400">Your Strike Accuracy</div>
                   <div className="font-mono-num text-lg font-bold text-white">
-                    {s.accuracyPct}%{' '}
+                    {formatPct(s.accuracyPct)}{' '}
                     <span className="text-xs font-normal text-slate-400">
                       ({s.hitsLanded} landed / {s.attacksAttempted} thrown)
                     </span>
@@ -180,44 +180,44 @@ export const AIIntelligenceReportModal: React.FC<AIIntelligenceReportModalProps>
               <div className="rounded-lg border border-white/10 bg-[#080d17] p-3.5">
                 <div className="text-xs text-slate-400">AI Block Success</div>
                 <div className="font-mono-num mt-1 text-2xl font-bold text-sky-400">
-                  {t.aiBlockSuccessPct}%
+                  {formatPct(t.aiBlockSuccessPct)}
                 </div>
                 <div className="mt-2 h-1.5 w-full overflow-hidden rounded-sm bg-slate-900">
                   <div
                     className="h-full bg-sky-400"
-                    style={{ width: `${t.aiBlockSuccessPct}%` }}
+                    style={{ width: `${t.aiBlockSuccessPct ?? 0}%` }}
                   />
                 </div>
                 <p className="mt-2 text-[11px] text-slate-400">
-                  Blocked {t.aiBlocksSucceeded} strikes · Guard broken {t.aiBlocksFailed} times
+                  Blocked {t.aiBlocksSucceeded} of {t.aiBlocksPerformed} block attempts
                 </p>
               </div>
 
               <div className="rounded-lg border border-white/10 bg-[#080d17] p-3.5">
                 <div className="text-xs text-slate-400">AI Dodge Success</div>
                 <div className="font-mono-num mt-1 text-2xl font-bold text-emerald-400">
-                  {t.aiDodgeSuccessPct}%
+                  {formatPct(t.aiDodgeSuccessPct)}
                 </div>
                 <div className="mt-2 h-1.5 w-full overflow-hidden rounded-sm bg-slate-900">
                   <div
                     className="h-full bg-emerald-400"
-                    style={{ width: `${t.aiDodgeSuccessPct}%` }}
+                    style={{ width: `${t.aiDodgeSuccessPct ?? 0}%` }}
                   />
                 </div>
                 <p className="mt-2 text-[11px] text-slate-400">
-                  Evaded {t.aiDodgesSucceeded} of {t.aiDodgesPerformed} sidesteps
+                  Evaded {t.aiDodgesSucceeded} of {t.aiDodgesPerformed} dodge attempts
                 </p>
               </div>
 
               <div className="rounded-lg border border-white/10 bg-[#080d17] p-3.5">
                 <div className="text-xs text-slate-400">AI Counterattack Rate</div>
                 <div className="font-mono-num mt-1 text-2xl font-bold text-amber-400">
-                  {t.aiCounterSuccessPct}%
+                  {formatPct(t.aiCounterSuccessPct)}
                 </div>
                 <div className="mt-2 h-1.5 w-full overflow-hidden rounded-sm bg-slate-900">
                   <div
                     className="h-full bg-amber-400"
-                    style={{ width: `${t.aiCounterSuccessPct}%` }}
+                    style={{ width: `${t.aiCounterSuccessPct ?? 0}%` }}
                   />
                 </div>
                 <p className="mt-2 text-[11px] text-slate-400">
@@ -325,9 +325,20 @@ export const AIIntelligenceReportModal: React.FC<AIIntelligenceReportModalProps>
                           ({m.score})
                         </span>
                       </div>
-                      <span className="font-mono-num text-[11px] text-slate-400">
-                        {m.timestamp}
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                            m.validationPassed
+                              ? 'bg-emerald-950 text-emerald-300'
+                              : 'bg-amber-950 text-amber-300'
+                          }`}
+                        >
+                          {m.validationPassed ? 'Verified' : 'Warning'}
+                        </span>
+                        <span className="font-mono-num text-[11px] text-slate-400">
+                          {m.timestamp}
+                        </span>
+                      </div>
                     </div>
 
                     <div className="mt-2 grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-4">
@@ -340,13 +351,13 @@ export const AIIntelligenceReportModal: React.FC<AIIntelligenceReportModalProps>
                       <div>
                         <span className="text-slate-400">Your Acc: </span>
                         <span className="font-mono-num font-bold text-white">
-                          {m.playerAccuracyPct}%
+                          {formatPct(m.playerAccuracyPct)}
                         </span>
                       </div>
                       <div>
                         <span className="text-slate-400">AI Defense: </span>
                         <span className="font-mono-num font-bold text-emerald-300">
-                          {m.aiDefensePct}%
+                          {formatPct(m.aiDefensePct)}
                         </span>
                       </div>
                       <div>

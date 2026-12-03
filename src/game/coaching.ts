@@ -1,4 +1,10 @@
-import { AITestingTelemetry, FighterId, MatchStats } from './types';
+import {
+  AITestingTelemetry,
+  computeBoundedPct,
+  FighterId,
+  formatPct,
+  MatchStats,
+} from './types';
 
 export interface CoachingTip {
   title: string;
@@ -8,7 +14,7 @@ export interface CoachingTip {
 export interface PlayerCoachingAnalysis {
   performanceGrade: 'S' | 'A' | 'B' | 'C';
   performanceLabel: string;
-  defenseSuccessPct: number;
+  defenseSuccessPct: number | null;
   styleSummary: string;
   strategyPlainSummary: string;
   tips: CoachingTip[];
@@ -23,19 +29,21 @@ export function generatePlayerCoachingAnalysis(
   telemetry: AITestingTelemetry,
   winner: FighterId | 'draw' | null
 ): PlayerCoachingAnalysis {
-  const totalDefenseAttempts =
-    stats.blocksSuccess + stats.successfulDodges + stats.failedDodges;
-  const defenseSuccessPct =
-    totalDefenseAttempts > 0
-      ? Math.round(((stats.blocksSuccess + stats.successfulDodges) / totalDefenseAttempts) * 100)
-      : 0;
+  const totalDefenseAttempts = stats.blockAttempts + stats.dodgeAttempts;
+  const defenseSuccessPct = computeBoundedPct(
+    stats.blocksSuccess + stats.successfulDodges,
+    totalDefenseAttempts
+  );
 
   let scorePoints = 0;
   if (winner === 'hero') scorePoints += 35;
   else if (winner === 'draw') scorePoints += 18;
-  scorePoints += Math.min(25, Math.round(stats.accuracyPct * 0.28));
+  scorePoints += Math.min(25, Math.round((stats.accuracyPct ?? 0) * 0.28));
   scorePoints += Math.min(20, stats.maxCombo * 3.5);
-  scorePoints += Math.min(20, (stats.perfectBlocks + stats.successfulDodges + stats.countersLanded) * 4);
+  scorePoints += Math.min(
+    20,
+    (stats.perfectBlocks + stats.successfulDodges + stats.countersLanded) * 4
+  );
 
   let performanceGrade: 'S' | 'A' | 'B' | 'C' = 'C';
   let performanceLabel = 'Developing';
@@ -51,10 +59,13 @@ export function generatePlayerCoachingAnalysis(
   }
 
   const dist = telemetry.attackDistribution;
-  const lightPct = dist.find((d) => d.category === 'Light')?.pct ?? 0;
-  const heavyPct = dist.find((d) => d.category === 'Heavy')?.pct ?? 0;
-  const lowPct = dist.find((d) => d.category === 'Low Kick')?.pct ?? 0;
-  const grabPct = dist.find((d) => d.category === 'Grab')?.pct ?? 0;
+  const sumPct = (types: string[]) =>
+    dist.filter((d) => types.includes(d.attackType)).reduce((acc, d) => acc + d.pct, 0);
+
+  const lightPct = sumPct(['light_punch', 'light_punch_2']);
+  const heavyPct = sumPct(['heavy_punch', 'right_kick', 'combo_finisher', 'jump_kick']);
+  const lowPct = sumPct(['left_kick']);
+  const grabPct = sumPct(['grab']);
 
   let styleSummary = 'Balanced Striker';
   if (stats.attacksAttempted === 0) {
@@ -78,10 +89,14 @@ export function generatePlayerCoachingAnalysis(
 
   const tips: CoachingTip[] = [];
 
-  if (lightPct >= 48 && telemetry.aiBlockSuccessPct >= 40) {
+  if (
+    lightPct >= 48 &&
+    telemetry.aiBlockSuccessPct !== null &&
+    telemetry.aiBlockSuccessPct >= 40
+  ) {
     tips.push({
       title: 'Break Predictable Jab Patterns',
-      advice: `Light punches made up ${lightPct}% of your recent offense and Vikram blocked ${telemetry.aiBlockSuccessPct}% of guarded hits. Mix in Low Snap Kicks (L) or Shoulder Throws (G) to crack his guard.`,
+      advice: `Light punches made up ${lightPct}% of your offense and Vikram blocked ${formatPct(telemetry.aiBlockSuccessPct)} of guarded hits. Mix in Low Kicks (L) or Shoulder Throws (G) to crack his guard.`,
     });
   }
 
@@ -92,10 +107,10 @@ export function generatePlayerCoachingAnalysis(
     });
   }
 
-  if (stats.attacksAttempted >= 4 && stats.accuracyPct < 50) {
+  if (stats.attacksAttempted >= 4 && stats.accuracyPct !== null && stats.accuracyPct < 50) {
     tips.push({
       title: 'Tighten Strike Range & Timing',
-      advice: `Your hit accuracy was ${stats.accuracyPct}% (${stats.missedAttacks} missed swings). Step inside 2.0m before swinging and punish Vikram right after blocking his combos.`,
+      advice: `Your hit accuracy was ${formatPct(stats.accuracyPct)} (${stats.missedAttacks} missed swings). Step inside 2.0m before swinging and punish Vikram right after blocking his combos.`,
     });
   }
 
@@ -133,7 +148,7 @@ export function generatePlayerCoachingAnalysis(
       advice:
         stats.attacksAttempted === 0
           ? 'Engage with fast Jabs (J), Low Kicks (L), and timed Blocks (K) to build combos and special meter.'
-          : `Solid rhythm at ${stats.accuracyPct}% accuracy and ${stats.damageDealt} damage. Keep alternating highs, lows, and throws so Vikram cannot lock onto one habit.`,
+          : `Solid rhythm at ${formatPct(stats.accuracyPct)} accuracy and ${stats.damageDealt} damage. Keep alternating highs, lows, and throws so Vikram cannot lock onto one habit.`,
     });
   }
 

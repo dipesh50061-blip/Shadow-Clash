@@ -46,6 +46,28 @@ export type AttackKind =
   | 'special'
   | 'finisher';
 
+export const CORE_ATTACK_TYPES: AttackKind[] = [
+  'light_punch',
+  'light_punch_2',
+  'heavy_punch',
+  'left_kick',
+  'right_kick',
+];
+
+export const ALL_ATTACK_TYPES: AttackKind[] = [
+  'light_punch',
+  'light_punch_2',
+  'heavy_punch',
+  'left_kick',
+  'right_kick',
+  'jump_kick',
+  'grab',
+  'combo_finisher',
+  'counter',
+  'special',
+  'finisher',
+];
+
 export interface AttackFrameData {
   id: AttackKind;
   label: string;
@@ -136,7 +158,7 @@ export const MOVE_DATA: Record<AttackKind, AttackFrameData> = {
   },
   left_kick: {
     id: 'left_kick',
-    label: 'Low Snap Kick',
+    label: 'Low Kick',
     startup: 0.115,
     active: 0.115,
     recovery: 0.215,
@@ -157,7 +179,7 @@ export const MOVE_DATA: Record<AttackKind, AttackFrameData> = {
   },
   right_kick: {
     id: 'right_kick',
-    label: 'Roundhouse Kick',
+    label: 'Roundhouse',
     startup: 0.2,
     active: 0.135,
     recovery: 0.33,
@@ -310,32 +332,78 @@ export interface FighterHudState {
   meter: number; // 0..100 special/finisher meter
   specialCooldown: number; // seconds remaining before special can be reused
   comboCount: number;
+  comboDamage: number;
   lastMoveLabel: string;
   isBlocking: boolean;
   canCounter: boolean;
   move: MoveType;
 }
 
-export interface CombatEventLogEntry {
-  id: number;
+export type CombatEventType =
+  | 'ATTACK_STARTED'
+  | 'ATTACK_HIT'
+  | 'ATTACK_MISSED'
+  | 'BLOCK_SUCCESS'
+  | 'BLOCK_FAILED'
+  | 'DODGE_SUCCESS'
+  | 'DODGE_FAILED'
+  | 'COUNTER_SUCCESS'
+  | 'THROW_SUCCESS'
+  | 'SPECIAL_HIT'
+  | 'FINISHER_HIT'
+  | 'DAMAGE_APPLIED'
+  | 'ROUND_COMPLETED';
+
+export interface CombatEvent {
+  eventId: string;
+  seq: number;
+  matchId: string;
   round: number;
+  attackerId: FighterId;
+  defenderId: FighterId;
+  attackType: AttackKind | 'none';
   timestamp: number;
-  actor: FighterId;
-  eventType:
-    | 'hit'
-    | 'blocked'
-    | 'perfect_block'
-    | 'dodge_win'
-    | 'dodge_fail'
-    | 'whiff'
-    | 'counter'
-    | 'grab'
-    | 'special'
-    | 'finisher'
-    | 'ko';
-  moveLabel: string;
   damage: number;
+  attackEventId?: string;
+  comboCount?: number;
+  isPerfectBlock?: boolean;
+  isPunish?: boolean;
+  roundWinner?: FighterId | 'draw';
   detail: string;
+  type: CombatEventType;
+}
+
+export interface ComboRecord {
+  comboId: number;
+  round: number;
+  actor: FighterId;
+  hits: number;
+  totalDamage: number;
+  moves: AttackKind[];
+  completed: boolean;
+}
+
+export interface RoundSummaryRecord {
+  round: number;
+  winner: FighterId | 'draw';
+  heroAttempts: number;
+  heroHits: number;
+  heroDamage: number;
+  heroMaxCombo: number;
+  rivalAttempts: number;
+  rivalHits: number;
+  rivalDamage: number;
+}
+
+export interface MatchValidationCheck {
+  label: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface MatchValidationReport {
+  passed: boolean;
+  checks: MatchValidationCheck[];
 }
 
 export interface MatchStats {
@@ -344,23 +412,34 @@ export interface MatchStats {
   blockedByOpponent: number;
   missedAttacks: number;
   damageDealt: number;
+  currentCombo: number;
+  currentComboDamage: number;
   maxCombo: number;
   totalCombos: number;
+  bestComboDamage: number;
   perfectBlocks: number;
   normalBlocks: number;
   blocksSuccess: number;
+  blockFailed: number;
+  blockAttempts: number;
   successfulDodges: number;
   failedDodges: number;
+  dodgeAttempts: number;
+  counterAttempts: number;
   countersLanded: number;
   grabsLanded: number;
   punishesLanded: number;
   specialAttacks: number;
   finishingMoves: number;
-  accuracyPct: number;
+  accuracyPct: number | null;
+  blockSuccessPct: number | null;
+  dodgeSuccessPct: number | null;
+  counterSuccessPct: number | null;
 }
 
 export interface AttackDistributionEntry {
-  category: 'Light' | 'Heavy' | 'Low Kick' | 'Grab' | 'Special';
+  attackType: AttackKind;
+  label: string;
   count: number;
   pct: number;
 }
@@ -416,7 +495,6 @@ export interface BeforeAfterMetrics {
 }
 
 export interface AITestingTelemetry {
-  // Adaptation score & transparent breakdown
   adaptationLevel: number; // 0..100 (never fabricated; 0 when no samples)
   adaptationPhaseLabel: string;
   adaptationBreakdown: AdaptationBreakdown;
@@ -431,7 +509,7 @@ export interface AITestingTelemetry {
   avgAttackInterval: number;
   playerBlockRatePct: number;
   playerDodgeCount: number;
-  playerSuccessRatePct: number;
+  playerSuccessRatePct: number | null;
   successfulPlayerAttacks: number;
   totalPlayerAttacks: number;
   attackDistribution: AttackDistributionEntry[];
@@ -445,25 +523,26 @@ export interface AITestingTelemetry {
   beforeAfter: BeforeAfterMetrics;
   roundStrategies: RoundStrategySnapshot[];
 
-  // 4. Actual Combat Outcomes
+  // 4. Actual Combat Outcomes (strictly bounded <= 100%, null when denominator is 0)
   aiIncomingThreats: number;
   aiBlocksPerformed: number;
   aiBlocksSucceeded: number;
   aiBlocksFailed: number;
-  aiBlockAttemptPct: number;
-  aiBlockSuccessPct: number;
+  aiBlockAttemptPct: number | null;
+  aiBlockSuccessPct: number | null;
   aiDodgesPerformed: number;
   aiDodgesSucceeded: number;
-  aiDodgeAttemptPct: number;
-  aiDodgeSuccessPct: number;
+  aiDodgesFailed: number;
+  aiDodgeAttemptPct: number | null;
+  aiDodgeSuccessPct: number | null;
   aiCountersExecuted: number;
   aiCountersLanded: number;
-  aiCounterAttemptPct: number;
-  aiCounterSuccessPct: number;
-  aiDefenseCombinedPct: number;
+  aiCounterAttemptPct: number | null;
+  aiCounterSuccessPct: number | null;
+  aiDefenseCombinedPct: number | null;
   decisionSuccessCount: number;
   decisionFailureCount: number;
-  decisionSuccessRatePct: number;
+  decisionSuccessRatePct: number | null;
   recentDecisions: AIDecisionLogEntry[];
 }
 
@@ -487,8 +566,8 @@ export interface AIComparisonTestResult {
   afterDodgeProbPct: number;
   blocksSucceeded: number;
   dodgesSucceeded: number;
-  blockAttemptPct: number;
-  dodgeAttemptPct: number;
+  blockAttemptPct: number | null;
+  dodgeAttemptPct: number | null;
   interruptCount: number;
   counterExecCount: number;
   countersLanded: number;
@@ -504,21 +583,24 @@ export interface MatchComparisonRecord {
   winner: FighterId | 'draw';
   score: string;
   adaptationLevel: number;
-  playerAccuracyPct: number;
-  playerSuccessRatePct: number;
-  aiDefensePct: number;
-  aiBlockSuccessPct: number;
-  aiDodgeSuccessPct: number;
-  aiCounterSuccessPct: number;
+  playerAccuracyPct: number | null;
+  playerSuccessRatePct: number | null;
+  aiDefensePct: number | null;
+  aiBlockSuccessPct: number | null;
+  aiDodgeSuccessPct: number | null;
+  aiCounterSuccessPct: number | null;
   mostCommonPlayerAttack: string;
   strategyChangesSummary: string;
   damageDealt: number;
   maxCombo: number;
   hitsLanded: number;
   attacksAttempted: number;
+  validationPassed: boolean;
+  roundSummaries: RoundSummaryRecord[];
 }
 
 export interface GameHudSnapshot {
+  matchId: string;
   phase: GamePhase;
   difficulty: Difficulty;
   round: number;
@@ -534,7 +616,19 @@ export interface GameHudSnapshot {
   aiStrategyLabel: string;
   aiTelemetry: AITestingTelemetry;
   matchHistory: MatchComparisonRecord[];
-  combatEvents: CombatEventLogEntry[];
+  combatEvents: CombatEvent[];
+  combos: ComboRecord[];
+  roundSummaries: RoundSummaryRecord[];
+  validation: MatchValidationReport;
   stats: MatchStats;
   muted: boolean;
+}
+
+export function formatPct(val: number | null): string {
+  return val === null ? 'N/A' : `${val}%`;
+}
+
+export function computeBoundedPct(numerator: number, denominator: number): number | null {
+  if (denominator <= 0) return null;
+  return Math.min(100, Math.max(0, Math.round((numerator / denominator) * 100)));
 }

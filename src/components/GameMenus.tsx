@@ -1,18 +1,33 @@
 import React from 'react';
 import {
   Brain,
+  Lock,
   Play,
   RotateCcw,
+  ShieldCheck,
   Swords,
   Terminal,
+  Trophy,
+  UserCheck,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { generatePlayerCoachingAnalysis } from '../game/coaching';
-import { Difficulty, GameHudSnapshot } from '../game/types';
+import { Difficulty, formatPct, GameHudSnapshot } from '../game/types';
+import type { AuthUser, VerifiedPlayerProfile } from '../services/apiClient';
+import type { AccountModalTab } from './AuthAccountModal';
+
+export interface MatchVerificationUiState {
+  status: 'idle' | 'verifying' | 'verified' | 'rejected' | 'practice';
+  message?: string;
+  xpEarned?: number;
+}
 
 interface GameMenusProps {
   hud: GameHudSnapshot;
+  authUser: AuthUser | null;
+  playerProfile: VerifiedPlayerProfile | null;
+  matchVerification: MatchVerificationUiState;
   onSelectDifficulty: (d: Difficulty) => void;
   onStartMatch: () => void;
   onResume: () => void;
@@ -21,6 +36,7 @@ interface GameMenusProps {
   onToggleMute: () => void;
   onOpenAiReport: () => void;
   onOpenDeveloperConsole: () => void;
+  onOpenAccountModal: (tab?: AccountModalTab) => void;
 }
 
 const DIFFICULTIES: { id: Difficulty; label: string; desc: string }[] = [
@@ -32,6 +48,9 @@ const DIFFICULTIES: { id: Difficulty; label: string; desc: string }[] = [
 
 export const GameMenus: React.FC<GameMenusProps> = ({
   hud,
+  authUser,
+  playerProfile,
+  matchVerification,
   onSelectDifficulty,
   onStartMatch,
   onResume,
@@ -40,12 +59,39 @@ export const GameMenus: React.FC<GameMenusProps> = ({
   onToggleMute,
   onOpenAiReport,
   onOpenDeveloperConsole,
+  onOpenAccountModal,
 }) => {
+  const isAdmin = authUser?.role === 'admin';
+
   if (hud.phase === 'menu') {
     return (
       <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-6 md:p-10">
-        {/* Top Row: Player AI Intelligence Report + Sound Toggle */}
-        <div className="flex items-center justify-end gap-2.5">
+        {/* Top Row: Account, Leaderboard, AI Intelligence Report + Sound Toggle */}
+        <div className="flex flex-wrap items-center justify-end gap-2.5">
+          <button
+            type="button"
+            onClick={() => onOpenAccountModal('account')}
+            className="pointer-events-auto flex items-center gap-2 rounded-md border border-white/15 bg-[#0b101b]/92 px-3.5 py-2 text-xs font-semibold text-slate-100 transition-colors hover:bg-slate-800"
+          >
+            <UserCheck className="h-4 w-4 text-emerald-400" />
+            <span>
+              {authUser
+                ? authUser.role === 'admin'
+                  ? 'Admin Session'
+                  : `${authUser.username} · ${playerProfile?.rankTier ?? 'Initiate'}`
+                : 'Sign In / Ranked'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onOpenAccountModal('leaderboard')}
+            className="pointer-events-auto flex items-center gap-2 rounded-md border border-white/15 bg-[#0b101b]/92 px-3 py-2 text-xs font-semibold text-slate-200 transition-colors hover:bg-slate-800"
+          >
+            <Trophy className="h-4 w-4 text-amber-400" />
+            <span>Leaderboard</span>
+          </button>
+
           <button
             type="button"
             onClick={onOpenAiReport}
@@ -141,11 +187,11 @@ export const GameMenus: React.FC<GameMenusProps> = ({
             className="flex w-full items-center justify-center gap-2 rounded-md bg-amber-500 px-5 py-3 font-display text-base font-bold tracking-wide text-slate-950 transition-colors hover:bg-amber-400 focus-visible:outline-2 focus-visible:outline-white"
           >
             <Swords className="h-5 w-5" />
-            <span>Start Fight</span>
+            <span>{authUser?.role === 'player' ? 'Start Ranked Fight' : 'Start Practice Fight'}</span>
           </button>
         </div>
 
-        {/* Bottom Row: Controls + Discreet Developer Console Entry */}
+        {/* Bottom Row: Controls + Protected Developer Console Entry */}
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-300/90">
           <div>
             WASD Move · J Light · U Heavy · L Low Kick · I Roundhouse · G Grab · K Block · Shift Dodge · Space Jump · E Special · R Finisher
@@ -155,7 +201,7 @@ export const GameMenus: React.FC<GameMenusProps> = ({
             onClick={onOpenDeveloperConsole}
             className="pointer-events-auto flex items-center gap-1.5 text-[11px] font-medium text-slate-500 transition-colors hover:text-cyan-300"
           >
-            <Terminal className="h-3 w-3" />
+            {isAdmin ? <Terminal className="h-3 w-3 text-cyan-400" /> : <Lock className="h-3 w-3" />}
             <span>Developer Console</span>
           </button>
         </div>
@@ -218,7 +264,7 @@ export const GameMenus: React.FC<GameMenusProps> = ({
               onClick={onOpenDeveloperConsole}
               className="mt-1 flex items-center justify-center gap-1.5 pt-2 text-[11px] font-medium text-slate-500 transition-colors hover:text-cyan-300"
             >
-              <Terminal className="h-3 w-3" />
+              {isAdmin ? <Terminal className="h-3 w-3 text-cyan-400" /> : <Lock className="h-3 w-3" />}
               Developer Console
             </button>
           </div>
@@ -239,7 +285,7 @@ export const GameMenus: React.FC<GameMenusProps> = ({
           {/* Header Banner */}
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 bg-[#0f1626] px-6 py-4">
             <div>
-              <div className="flex items-center gap-2 text-xs font-medium text-slate-400">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-400">
                 <span>Post-Match Analysis</span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono-num text-slate-200">
@@ -248,17 +294,44 @@ export const GameMenus: React.FC<GameMenusProps> = ({
                 <span aria-hidden="true">·</span>
                 <span className="capitalize text-slate-200">{hud.difficulty}</span>
               </div>
-              <h2
-                className={`font-display mt-0.5 text-3xl font-bold md:text-4xl ${
-                  isVictory
-                    ? 'text-amber-400'
-                    : hud.winner === 'rival'
-                    ? 'text-red-400'
-                    : 'text-slate-100'
-                }`}
-              >
-                {isVictory ? 'Victory' : hud.winner === 'rival' ? 'Defeat' : 'Draw'}
-              </h2>
+              <div className="mt-0.5 flex flex-wrap items-center gap-3">
+                <h2
+                  className={`font-display text-3xl font-bold md:text-4xl ${
+                    isVictory
+                      ? 'text-amber-400'
+                      : hud.winner === 'rival'
+                      ? 'text-red-400'
+                      : 'text-slate-100'
+                  }`}
+                >
+                  {isVictory ? 'Victory' : hud.winner === 'rival' ? 'Defeat' : 'Draw'}
+                </h2>
+                {matchVerification.status === 'verified' && (
+                  <span className="flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-950/60 px-2.5 py-1 text-[11px] font-semibold text-emerald-300">
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    Server Verified (+{matchVerification.xpEarned ?? 0} XP)
+                  </span>
+                )}
+                {matchVerification.status === 'verifying' && (
+                  <span className="rounded-md border border-cyan-500/35 bg-cyan-950/60 px-2.5 py-1 text-[11px] font-semibold text-cyan-300">
+                    Verifying match log...
+                  </span>
+                )}
+                {matchVerification.status === 'rejected' && (
+                  <span className="rounded-md border border-red-500/35 bg-red-950/60 px-2.5 py-1 text-[11px] font-semibold text-red-300">
+                    {matchVerification.message ?? 'Match verification rejected'}
+                  </span>
+                )}
+                {matchVerification.status === 'practice' && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenAccountModal('account')}
+                    className="rounded-md border border-white/15 bg-slate-800/80 px-2.5 py-1 text-[11px] font-semibold text-slate-300 hover:bg-slate-700"
+                  >
+                    Local Practice · Sign in for Ranked XP
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="text-right">
@@ -298,6 +371,11 @@ export const GameMenus: React.FC<GameMenusProps> = ({
                     <div className="text-xs text-slate-400">Maximum Combo</div>
                     <div className="font-mono-num text-2xl font-bold text-amber-300">
                       {s.maxCombo}x
+                      {s.bestComboDamage > 0 && (
+                        <span className="ml-1.5 text-xs font-normal text-slate-400">
+                          ({s.bestComboDamage} dmg)
+                        </span>
+                      )}
                     </div>
                   </div>
                   <div>
@@ -317,12 +395,14 @@ export const GameMenus: React.FC<GameMenusProps> = ({
                   <div className="space-y-1">
                     <div className="flex justify-between text-xs">
                       <span className="text-slate-400">Strike Accuracy</span>
-                      <span className="font-mono-num font-bold text-white">{s.accuracyPct}%</span>
+                      <span className="font-mono-num font-bold text-white">
+                        {formatPct(s.accuracyPct)}
+                      </span>
                     </div>
                     <div className="h-2 w-full overflow-hidden rounded-sm bg-slate-900">
                       <div
                         className="h-full bg-amber-400"
-                        style={{ width: `${s.accuracyPct}%` }}
+                        style={{ width: `${s.accuracyPct ?? 0}%` }}
                       />
                     </div>
                   </div>
@@ -331,13 +411,13 @@ export const GameMenus: React.FC<GameMenusProps> = ({
                     <div className="flex justify-between text-xs">
                       <span className="text-slate-400">Defense Timing (Blocks & Dodges)</span>
                       <span className="font-mono-num font-bold text-sky-300">
-                        {coaching.defenseSuccessPct}%
+                        {formatPct(coaching.defenseSuccessPct)}
                       </span>
                     </div>
                     <div className="h-2 w-full overflow-hidden rounded-sm bg-slate-900">
                       <div
                         className="h-full bg-sky-400"
-                        style={{ width: `${coaching.defenseSuccessPct}%` }}
+                        style={{ width: `${coaching.defenseSuccessPct ?? 0}%` }}
                       />
                     </div>
                   </div>

@@ -219,11 +219,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               <div className="font-display text-3xl leading-none font-bold text-amber-400">
                 <span className="font-mono-num">{hud.hero.comboCount}</span> HIT COMBO
               </div>
-              {hud.hero.lastMoveLabel && (
-                <div className="mt-0.5 text-xs font-medium text-sky-300">
-                  {hud.hero.lastMoveLabel}
-                </div>
-              )}
+              <div className="mt-0.5 flex items-center gap-2 text-xs font-medium text-sky-300">
+                {hud.hero.lastMoveLabel && <span>{hud.hero.lastMoveLabel}</span>}
+                <span className="font-mono-num text-amber-200">{hud.hero.comboDamage} DMG</span>
+              </div>
               <div className="mt-1 text-[10px] font-semibold text-amber-300">
                 Heavy / Roundhouse → Cyclone Finisher
               </div>

@@ -1,11 +1,12 @@
-import { AdaptiveFighterAI, AI_DIFFICULTY_PROFILES } from './ai';
-import {
+import { AdaptiveFighterAI, AI_DIFFICULTY_PROFILES } from './ai.ts';
+import { CombatEventSystem } from './combatEvents.ts';
+import type {
   AIComparisonTestResult,
   AIProbabilitySnapshot,
   AttackKind,
   Difficulty,
-  MOVE_DATA,
-} from './types';
+} from './types.ts';
+import { MOVE_DATA } from './types.ts';
 
 interface TestSpec {
   id: 'A' | 'B' | 'C';
@@ -21,7 +22,7 @@ const TEST_SPECS: TestSpec[] = [
     id: 'A',
     seed: 0x10a10001,
     title: 'Test A · 20 Light Punches',
-    inputSummary: '20× Consecutive Light Jab (1.85m, fast cadence)',
+    inputSummary: '20× Consecutive Jab (1.85m, fast cadence)',
     sequence: Array.from({ length: 20 }, () => 'light_punch' as AttackKind),
     distance: 1.85,
   },
@@ -67,7 +68,9 @@ function executeSeededScenario(
 ): Omit<AIComparisonTestResult, 'reproducibleVerified'> {
   const rng = createSeededRng(spec.seed);
   const ai = new AdaptiveFighterAI(rng);
+  const eventSystem = new CombatEventSystem();
   ai.resetMatch(difficulty);
+  eventSystem.startNewMatch(spec.seed % 10000);
 
   const profile = AI_DIFFICULTY_PROFILES[difficulty];
   const initialProbs: AIProbabilitySnapshot = {
@@ -84,6 +87,7 @@ function executeSeededScenario(
     // Advance across Round 1 (0..6), Round 2 (7..13), Round 3 (14..19) preserving AI memory
     const targetRound = index < 7 ? 1 : index < 14 ? 2 : 3;
     if (targetRound !== currentRound) {
+      eventSystem.completeRound(currentRound, elapsed, 'draw');
       currentRound = targetRound;
       ai.resetRound();
     }
@@ -115,6 +119,9 @@ function executeSeededScenario(
         dt: 0.08,
       });
     }
+
+    // Player attack initiation recorded once in the authoritative CombatEventSystem
+    eventSystem.recordAttackStarted(currentRound, elapsed, 'hero', 'rival', atk);
 
     // Player attack startup & active frames
     let decidedDefense: 'block' | 'dodge' | 'interrupt' | 'none' = 'none';
@@ -148,17 +155,39 @@ function executeSeededScenario(
           decidedDefense = 'block';
           aiCanCounter = true;
           damagePrevented += frame.damage - frame.chipDamage;
+          eventSystem.recordBlockSuccess(
+            currentRound,
+            elapsed,
+            'hero',
+            'rival',
+            false,
+            frame.chipDamage,
+            atk
+          );
           ai.recordDefenseOutcome('block', true);
           ai.recordPlayerAttackOutcome('blocked');
         } else if (decision.action === 'dodge') {
           decidedDefense = 'dodge';
           aiCanCounter = true;
           damagePrevented += frame.damage;
+          eventSystem.recordDodgeSuccess(currentRound, elapsed, 'hero', 'rival', atk);
           ai.recordDefenseOutcome('dodge', true);
           ai.recordPlayerAttackOutcome('dodged');
         } else if (decision.action === 'light_punch') {
           decidedDefense = 'interrupt';
           damagePrevented += frame.damage;
+          eventSystem.recordAttackStarted(currentRound, elapsed, 'rival', 'hero', 'light_punch');
+          eventSystem.recordCleanHit({
+            round: currentRound,
+            timestamp: elapsed,
+            attackerId: 'rival',
+            defenderId: 'hero',
+            attackType: 'light_punch',
+            damage: MOVE_DATA.light_punch.damage,
+            isPunish: false,
+            brokeGuard: false,
+          });
+          eventSystem.recordAttackMissed(currentRound, elapsed, 'hero', 'rival', atk);
           ai.resolveDecisionOutcome('interrupt', true);
           ai.recordPlayerAttackOutcome('whiffed');
         }
@@ -166,6 +195,16 @@ function executeSeededScenario(
     }
 
     if (decidedDefense === 'none') {
+      eventSystem.recordCleanHit({
+        round: currentRound,
+        timestamp: elapsed,
+        attackerId: 'hero',
+        defenderId: 'rival',
+        attackType: atk,
+        damage: frame.damage,
+        isPunish: false,
+        brokeGuard: false,
+      });
       ai.recordPlayerAttackOutcome('hit');
     }
 
@@ -193,12 +232,25 @@ function executeSeededScenario(
         dt: 0.05,
       });
       if (counterDecision.action === 'counter') {
+        eventSystem.recordAttackStarted(currentRound, elapsed, 'rival', 'hero', 'counter');
+        eventSystem.recordCleanHit({
+          round: currentRound,
+          timestamp: elapsed,
+          attackerId: 'rival',
+          defenderId: 'hero',
+          attackType: 'counter',
+          damage: MOVE_DATA.counter.damage,
+          isPunish: true,
+          brokeGuard: false,
+        });
         ai.recordCounterOutcome(true);
       }
     }
   });
 
-  const finalTelemetry = ai.getTelemetry(3);
+  eventSystem.completeRound(currentRound, elapsed, 'draw');
+
+  const finalTelemetry = ai.getTelemetry(3, eventSystem);
   const finalProbs: AIProbabilitySnapshot = {
     blockPct: finalTelemetry.beforeAfter.currentBlockProbPct,
     dodgePct: finalTelemetry.beforeAfter.currentDodgeProbPct,

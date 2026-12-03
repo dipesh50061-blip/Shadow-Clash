@@ -1,18 +1,35 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   ArrowRight,
   CheckCircle2,
   ClipboardCheck,
   FlaskConical,
   Play,
+  RefreshCw,
+  ShieldAlert,
+  Sliders,
   Terminal,
   Trash2,
   X,
-  AlertTriangle,
 } from 'lucide-react';
-import { runAiComparisonSuite } from '../game/aiTestRunner';
-import { AIComparisonTestResult, Difficulty, GameHudSnapshot } from '../game/types';
+import {
+  AIComparisonTestResult,
+  Difficulty,
+  formatPct,
+  GameHudSnapshot,
+  MOVE_DATA,
+} from '../game/types';
+import {
+  AdminOverviewResponse,
+  clearAdminAlerts,
+  DifficultyOverrideDto,
+  fetchAdminOverview,
+  resetPlayerRecordsAdmin,
+  runAdminAiComparison,
+  updateAdminAiConfig,
+} from '../services/apiClient';
 
 interface DeveloperConsoleProps {
   hud: GameHudSnapshot;
@@ -22,7 +39,7 @@ interface DeveloperConsoleProps {
 
 const DIFF_OPTIONS: Difficulty[] = ['easy', 'medium', 'hard', 'expert'];
 
-type ConsoleTab = 'suite' | 'probabilities' | 'decisions' | 'validation';
+type ConsoleTab = 'suite' | 'probabilities' | 'decisions' | 'validation' | 'security';
 
 export const DeveloperConsole: React.FC<DeveloperConsoleProps> = ({
   hud,
@@ -31,10 +48,23 @@ export const DeveloperConsole: React.FC<DeveloperConsoleProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<ConsoleTab>('suite');
   const [testDifficulty, setTestDifficulty] = useState<Difficulty>(hud.difficulty);
-  const [comparisonResults, setComparisonResults] = useState<AIComparisonTestResult[]>(() =>
-    runAiComparisonSuite(hud.difficulty)
-  );
-  const [reproStatus, setReproStatus] = useState<string>('Seeded Deterministic');
+  const [comparisonResults, setComparisonResults] = useState<AIComparisonTestResult[]>([]);
+  const [suiteLoading, setSuiteLoading] = useState(false);
+  const [suiteError, setSuiteError] = useState<string | null>(null);
+  const [reproStatus, setReproStatus] = useState<string>('Server Verified');
+
+  const [overview, setOverview] = useState<AdminOverviewResponse | null>(null);
+  const [adminStatusMsg, setAdminStatusMsg] = useState<string | null>(null);
+  const [adminError, setAdminError] = useState<string | null>(null);
+  const [configDiff, setConfigDiff] = useState<Difficulty>(hud.difficulty);
+  const [configDraft, setConfigDraft] = useState<DifficultyOverrideDto>({
+    thinkInterval: 0.24,
+    baseBlock: 0.34,
+    baseDodge: 0.22,
+    baseCounter: 0.44,
+    aggressionBase: 0.58,
+    adaptAuthority: 0.72,
+  });
 
   const t = hud.aiTelemetry;
   const ba = t.beforeAfter;
@@ -44,57 +74,105 @@ export const DeveloperConsole: React.FC<DeveloperConsoleProps> = ({
   const dodgeDelta = ba.currentDodgeProbPct - ba.baselineDodgeProbPct;
   const counterDelta = ba.currentCounterProbPct - ba.baselineCounterProbPct;
 
-  const handleRunComparison = (diff: Difficulty) => {
+  const loadComparisonFromServer = useCallback(async (diff: Difficulty) => {
     setTestDifficulty(diff);
-    setComparisonResults(runAiComparisonSuite(diff));
-    setReproStatus('Seeded Deterministic');
+    setSuiteLoading(true);
+    setSuiteError(null);
+    const res = await runAdminAiComparison(diff);
+    setSuiteLoading(false);
+    if (!res.ok || !res.data) {
+      setSuiteError(res.error ?? 'Failed to execute server-side AI comparison suite.');
+      return;
+    }
+    setComparisonResults(res.data.results);
+    setReproStatus('Server Seeded Deterministic');
+  }, []);
+
+  const loadOverviewFromServer = useCallback(async () => {
+    setAdminError(null);
+    const res = await fetchAdminOverview();
+    if (!res.ok || !res.data) {
+      setAdminError(res.error ?? 'Failed to load security overview.');
+      return;
+    }
+    setOverview(res.data);
+  }, []);
+
+  useEffect(() => {
+    void loadComparisonFromServer(hud.difficulty);
+    void loadOverviewFromServer();
+  }, [hud.difficulty, loadComparisonFromServer, loadOverviewFromServer]);
+
+  useEffect(() => {
+    if (!overview) return;
+    const activeOverride = overview.aiOverrides[configDiff];
+    const base = overview.aiProfiles[configDiff];
+    const source = activeOverride ?? base;
+    if (source) {
+      setConfigDraft({
+        thinkInterval: source.thinkInterval,
+        baseBlock: source.baseBlock,
+        baseDodge: source.baseDodge,
+        baseCounter: source.baseCounter,
+        aggressionBase: source.aggressionBase,
+        adaptAuthority: source.adaptAuthority,
+      });
+    }
+  }, [overview, configDiff]);
+
+  const handleVerifyReproducibility = async () => {
+    setSuiteLoading(true);
+    setSuiteError(null);
+    const [r1, r2] = await Promise.all([
+      runAdminAiComparison(testDifficulty),
+      runAdminAiComparison(testDifficulty),
+    ]);
+    setSuiteLoading(false);
+    if (!r1.ok || !r2.ok || !r1.data || !r2.data) {
+      setSuiteError(r1.error ?? r2.error ?? 'Reproducibility verification failed.');
+      return;
+    }
+    const identical = JSON.stringify(r1.data.results) === JSON.stringify(r2.data.results);
+    setComparisonResults(r1.data.results);
+    setReproStatus(identical ? 'Server Runs Identical (0 variance)' : 'Variance Detected');
   };
 
-  const handleVerifyReproducibility = () => {
-    const r1 = JSON.stringify(runAiComparisonSuite(testDifficulty));
-    const r2 = JSON.stringify(runAiComparisonSuite(testDifficulty));
-    const r3 = JSON.stringify(runAiComparisonSuite(testDifficulty));
-    const identical = r1 === r2 && r2 === r3;
-    setComparisonResults(JSON.parse(r1) as AIComparisonTestResult[]);
-    setReproStatus(identical ? '3× Runs Identical (0 variance)' : 'Variance Detected');
+  const handleSaveAiConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAdminError(null);
+    setAdminStatusMsg(null);
+    const res = await updateAdminAiConfig(configDiff, configDraft);
+    if (!res.ok) {
+      setAdminError(res.error ?? 'Failed to save AI override.');
+      return;
+    }
+    setAdminStatusMsg(`Saved server AI tuning profile for ${configDiff}.`);
+    await loadOverviewFromServer();
   };
 
-  // Real Match Data Validation checks against live engine invariants
-  const validationChecks = useMemo(() => {
-    const outcomeSum = s.hitsLanded + s.blockedByOpponent + s.missedAttacks;
-    const accountingExact = s.attacksAttempted === outcomeSum;
-    const zeroAdaptationWhenEmpty =
-      t.totalPlayerAttacks === 0 ? t.adaptationLevel === 0 : t.adaptationLevel > 0;
-    const comboConsistent =
-      (s.totalCombos === 0 && s.maxCombo < 2) || (s.totalCombos > 0 && s.maxCombo >= 2);
-    const heroHitEventsDamage = hud.combatEvents
-      .filter((e) => e.actor === 'hero' && (e.eventType === 'hit' || e.eventType === 'counter' || e.eventType === 'grab' || e.eventType === 'special' || e.eventType === 'finisher' || e.eventType === 'ko'))
-      .reduce((acc, e) => acc + e.damage, 0);
-    const damageConsistent = s.damageDealt >= Math.floor(heroHitEventsDamage);
+  const handleResetPlayer = async (playerId: string, username: string) => {
+    setAdminError(null);
+    setAdminStatusMsg(null);
+    const res = await resetPlayerRecordsAdmin(playerId);
+    if (!res.ok) {
+      setAdminError(res.error ?? 'Failed to reset player records.');
+      return;
+    }
+    setAdminStatusMsg(`Reset competitive records for ${username}.`);
+    await loadOverviewFromServer();
+  };
 
-    return [
-      {
-        label: 'Attack Outcome Accounting (Hits + Blocked + Missed = Attempts)',
-        passed: accountingExact,
-        detail: `${s.hitsLanded} + ${s.blockedByOpponent} + ${s.missedAttacks} = ${outcomeSum} vs ${s.attacksAttempted} attempts`,
-      },
-      {
-        label: 'Zero-Sample Adaptation Gate (0% until strikes observed)',
-        passed: zeroAdaptationWhenEmpty,
-        detail: `${t.totalPlayerAttacks} attacks observed → ${t.adaptationLevel}% adaptation`,
-      },
-      {
-        label: 'Combo Counter Consistency (Max Combo vs Total Combos)',
-        passed: comboConsistent,
-        detail: `Max ${s.maxCombo}x across ${s.totalCombos} multi-hit combos`,
-      },
-      {
-        label: 'Damage Integrity vs Combat Event Stream',
-        passed: damageConsistent,
-        detail: `Stats Damage: ${s.damageDealt} HP · Recent Logged Hero Damage: ${Math.round(heroHitEventsDamage)} HP`,
-      },
-    ];
-  }, [s, t.totalPlayerAttacks, t.adaptationLevel, hud.combatEvents]);
+  const handleClearAlerts = async () => {
+    setAdminError(null);
+    const res = await clearAdminAlerts();
+    if (!res.ok) {
+      setAdminError(res.error ?? 'Failed to clear alerts.');
+      return;
+    }
+    await loadOverviewFromServer();
+  };
+
+  const validationChecks = hud.validation.checks;
 
   return (
     <div className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-[#04060b]/92 p-4">
@@ -105,10 +183,10 @@ export const DeveloperConsole: React.FC<DeveloperConsoleProps> = ({
             <Terminal className="h-4 w-4 text-cyan-400" />
             <div>
               <h2 className="font-display text-sm font-bold tracking-wide text-white">
-                Developer Console · AI Diagnostics & Simulation Suite
+                Admin Developer Console · AI Diagnostics, Tuning & Security
               </h2>
               <p className="text-[11px] text-slate-400">
-                Separated diagnostic environment · Live Match ({hud.phase}) vs Controlled
+                Server-authorized admin workspace · Live Match ({hud.phase}) & Controlled
                 Simulations
               </p>
             </div>
@@ -136,7 +214,7 @@ export const DeveloperConsole: React.FC<DeveloperConsoleProps> = ({
             }`}
           >
             <FlaskConical className="h-3.5 w-3.5" />
-            Tests A, B & C (Simulation)
+            Tests A, B & C
           </button>
           <button
             type="button"
@@ -148,7 +226,7 @@ export const DeveloperConsole: React.FC<DeveloperConsoleProps> = ({
             }`}
           >
             <Activity className="h-3.5 w-3.5" />
-            Probabilities & Strategy Diff
+            Probabilities & Strategy
           </button>
           <button
             type="button"
@@ -159,7 +237,7 @@ export const DeveloperConsole: React.FC<DeveloperConsoleProps> = ({
                 : 'border-transparent text-slate-400 hover:text-slate-200'
             }`}
           >
-            Pattern & Decision Logs
+            Decision Logs
           </button>
           <button
             type="button"
@@ -171,7 +249,22 @@ export const DeveloperConsole: React.FC<DeveloperConsoleProps> = ({
             }`}
           >
             <ClipboardCheck className="h-3.5 w-3.5" />
-            Combat Logs & Data Validation
+            Match Validation
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('security');
+              void loadOverviewFromServer();
+            }}
+            className={`flex items-center gap-1.5 border-b-2 px-3 py-2 font-semibold whitespace-nowrap transition-colors ${
+              activeTab === 'security'
+                ? 'border-red-400 text-red-300'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <ShieldAlert className="h-3.5 w-3.5" />
+            Security, Abuse & Records
           </button>
         </div>
 
@@ -183,18 +276,24 @@ export const DeveloperConsole: React.FC<DeveloperConsoleProps> = ({
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <div className="font-semibold text-amber-300">
-                      Controlled Simulation Mode (Tests A, B, C)
+                      Server-Side Controlled Simulation Mode (Tests A, B, C)
                     </div>
                     <div className="text-[11px] text-slate-400">
-                      Runs isolated seeded AI instances across 20 scripted attacks & Rounds 1–3.
-                      Does not alter actual match statistics.
+                      Executed exclusively via authenticated admin endpoint across 20 scripted
+                      attacks & Rounds 1–3.
                     </div>
                   </div>
                   <span className="flex items-center gap-1 rounded border border-emerald-500/35 bg-emerald-950/60 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
                     <CheckCircle2 className="h-3 w-3" />
-                    {reproStatus}
+                    {suiteLoading ? 'Running...' : reproStatus}
                   </span>
                 </div>
+
+                {suiteError && (
+                  <div className="mt-2 rounded border border-red-500/40 bg-red-950/60 px-3 py-2 text-red-200">
+                    {suiteError}
+                  </div>
+                )}
 
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1">
@@ -202,7 +301,8 @@ export const DeveloperConsole: React.FC<DeveloperConsoleProps> = ({
                       <button
                         key={d}
                         type="button"
-                        onClick={() => handleRunComparison(d)}
+                        disabled={suiteLoading}
+                        onClick={() => void loadComparisonFromServer(d)}
                         className={`rounded px-2.5 py-1 text-[11px] font-semibold capitalize transition-colors ${
                           testDifficulty === d
                             ? 'bg-amber-500 text-slate-950'
@@ -217,15 +317,17 @@ export const DeveloperConsole: React.FC<DeveloperConsoleProps> = ({
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={handleVerifyReproducibility}
-                      className="rounded-md border border-emerald-500/40 bg-emerald-950/70 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-300 transition-colors hover:bg-emerald-900/70"
+                      disabled={suiteLoading}
+                      onClick={() => void handleVerifyReproducibility()}
+                      className="rounded-md border border-emerald-500/40 bg-emerald-950/70 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-300 transition-colors hover:bg-emerald-900/70 disabled:opacity-50"
                     >
-                      Verify 3× Reproducibility
+                      Verify Reproducibility
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleRunComparison(testDifficulty)}
-                      className="flex items-center gap-1.5 rounded-md bg-cyan-600 px-3 py-1.5 text-[11px] font-bold text-white transition-colors hover:bg-cyan-500"
+                      disabled={suiteLoading}
+                      onClick={() => void loadComparisonFromServer(testDifficulty)}
+                      className="flex items-center gap-1.5 rounded-md bg-cyan-600 px-3 py-1.5 text-[11px] font-bold text-white transition-colors hover:bg-cyan-500 disabled:opacity-50"
                     >
                       <Play className="h-3 w-3" />
                       Re-Run Suite
@@ -453,7 +555,7 @@ export const DeveloperConsole: React.FC<DeveloperConsoleProps> = ({
                     <span className="text-slate-400">Decision Audit:</span>
                     <span className="font-mono-num text-emerald-300">
                       {t.decisionSuccessCount}W / {t.decisionFailureCount}L (
-                      {t.decisionSuccessRatePct}%)
+                      {formatPct(t.decisionSuccessRatePct)})
                     </span>
                   </div>
                 </div>
@@ -525,14 +627,13 @@ export const DeveloperConsole: React.FC<DeveloperConsoleProps> = ({
 
           {activeTab === 'validation' && (
             <>
-              {/* Match Data Validation */}
               <div className="rounded-lg border border-emerald-500/25 bg-[#0c121e] p-3.5">
                 <div className="mb-2.5 flex items-center justify-between">
                   <span className="font-semibold text-emerald-300">
-                    Live Match Data Integrity Validation
+                    Live Match Data Integrity Validation ({hud.matchId})
                   </span>
                   <span className="font-mono-num text-[11px] text-slate-400">
-                    Source: Authoritative MatchStatisticsTracker
+                    Source: Authoritative CombatEventSystem
                   </span>
                 </div>
 
@@ -560,7 +661,6 @@ export const DeveloperConsole: React.FC<DeveloperConsoleProps> = ({
                 </div>
               </div>
 
-              {/* Combat Event Logs */}
               <div className="rounded-lg border border-white/10 bg-[#0c121e] p-3.5">
                 <div className="mb-2 flex items-center justify-between">
                   <span className="font-semibold text-white">
@@ -581,33 +681,43 @@ export const DeveloperConsole: React.FC<DeveloperConsoleProps> = ({
                     <table className="w-full text-left text-[11px]">
                       <thead className="sticky top-0 border-b border-white/10 bg-[#0b101b] text-slate-400">
                         <tr>
-                          <th className="px-2.5 py-1.5">Time</th>
-                          <th className="px-2.5 py-1.5">Actor</th>
+                          <th className="px-2.5 py-1.5">ID / Time</th>
+                          <th className="px-2.5 py-1.5">Actors</th>
                           <th className="px-2.5 py-1.5">Event</th>
-                          <th className="px-2.5 py-1.5">Move</th>
+                          <th className="px-2.5 py-1.5">Attack</th>
                           <th className="px-2.5 py-1.5 text-right">Dmg</th>
                           <th className="px-2.5 py-1.5">Detail</th>
                         </tr>
                       </thead>
                       <tbody className="font-mono-num divide-y divide-white/5">
                         {hud.combatEvents.map((ev) => (
-                          <tr key={ev.id} className="text-slate-300">
+                          <tr key={ev.eventId} className="text-slate-300">
                             <td className="px-2.5 py-1.5 text-slate-400">
-                              R{ev.round}·{ev.timestamp}s
+                              #{ev.seq} · R{ev.round}·{ev.timestamp}s
                             </td>
                             <td className="px-2.5 py-1.5 font-sans">
                               <span
                                 className={
-                                  ev.actor === 'hero' ? 'text-sky-300' : 'text-red-300'
+                                  ev.attackerId === 'hero' ? 'text-sky-300' : 'text-red-300'
                                 }
                               >
-                                {ev.actor === 'hero' ? 'Hero' : 'AI'}
+                                {ev.attackerId === 'hero' ? 'Hero' : 'AI'}
+                              </span>
+                              <span className="text-slate-500"> → </span>
+                              <span
+                                className={
+                                  ev.defenderId === 'hero' ? 'text-sky-300' : 'text-red-300'
+                                }
+                              >
+                                {ev.defenderId === 'hero' ? 'Hero' : 'AI'}
                               </span>
                             </td>
-                            <td className="px-2.5 py-1.5 uppercase text-amber-300">
-                              {ev.eventType}
+                            <td className="px-2.5 py-1.5 text-amber-300">{ev.type}</td>
+                            <td className="px-2.5 py-1.5 font-sans text-white">
+                              {ev.attackType === 'none'
+                                ? '—'
+                                : MOVE_DATA[ev.attackType].label}
                             </td>
-                            <td className="px-2.5 py-1.5 font-sans text-white">{ev.moveLabel}</td>
                             <td className="px-2.5 py-1.5 text-right">
                               {ev.damage > 0 ? ev.damage : '—'}
                             </td>
@@ -620,11 +730,10 @@ export const DeveloperConsole: React.FC<DeveloperConsoleProps> = ({
                 )}
               </div>
 
-              {/* Persisted Match History Diagnostics */}
               <div className="rounded-lg border border-white/10 bg-[#0c121e] p-3.5">
                 <div className="mb-2 flex items-center justify-between">
                   <span className="font-semibold text-white">
-                    Persisted Match History Storage ({hud.matchHistory.length} records)
+                    Session Match History ({hud.matchHistory.length} records)
                   </span>
                   {hud.matchHistory.length > 0 && (
                     <button
@@ -633,18 +742,19 @@ export const DeveloperConsole: React.FC<DeveloperConsoleProps> = ({
                       className="flex items-center gap-1 rounded px-2 py-0.5 text-[11px] text-slate-400 transition-colors hover:bg-white/10 hover:text-red-400"
                     >
                       <Trash2 className="h-3 w-3" />
-                      Purge Storage
+                      Clear Session View
                     </button>
                   )}
                 </div>
                 {hud.matchHistory.length === 0 ? (
-                  <div className="text-[11px] text-slate-500">No persisted records.</div>
+                  <div className="text-[11px] text-slate-500">No session records.</div>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-[11px]">
                       <thead>
                         <tr className="border-b border-white/10 text-slate-400">
                           <th className="py-1 pr-2">ID</th>
+                          <th className="py-1 pr-2">Valid</th>
                           <th className="py-1 pr-2">Diff</th>
                           <th className="py-1 pr-2">Result</th>
                           <th className="py-1 pr-2">Adapt</th>
@@ -657,13 +767,26 @@ export const DeveloperConsole: React.FC<DeveloperConsoleProps> = ({
                         {hud.matchHistory.map((m) => (
                           <tr key={m.matchId} className="text-slate-300">
                             <td className="py-1.5 pr-2">{m.matchId}</td>
+                            <td className="py-1.5 pr-2">
+                              <span
+                                className={
+                                  m.validationPassed ? 'text-emerald-400' : 'text-amber-400'
+                                }
+                              >
+                                {m.validationPassed ? 'PASS' : 'WARN'}
+                              </span>
+                            </td>
                             <td className="py-1.5 pr-2 font-sans capitalize">{m.difficulty}</td>
                             <td className="py-1.5 pr-2">
                               {m.winner} ({m.score})
                             </td>
                             <td className="py-1.5 pr-2 text-cyan-300">{m.adaptationLevel}%</td>
-                            <td className="py-1.5 pr-2 text-amber-300">{m.playerAccuracyPct}%</td>
-                            <td className="py-1.5 pr-2 text-emerald-300">{m.aiDefensePct}%</td>
+                            <td className="py-1.5 pr-2 text-amber-300">
+                              {formatPct(m.playerAccuracyPct)}
+                            </td>
+                            <td className="py-1.5 pr-2 text-emerald-300">
+                              {formatPct(m.aiDefensePct)}
+                            </td>
                             <td className="py-1.5 font-sans">{m.mostCommonPlayerAttack}</td>
                           </tr>
                         ))}
@@ -672,6 +795,234 @@ export const DeveloperConsole: React.FC<DeveloperConsoleProps> = ({
                   </div>
                 )}
               </div>
+            </>
+          )}
+
+          {activeTab === 'security' && (
+            <>
+              {adminError && (
+                <div className="rounded border border-red-500/40 bg-red-950/60 px-3 py-2 text-red-200">
+                  {adminError}
+                </div>
+              )}
+              {adminStatusMsg && (
+                <div className="rounded border border-emerald-500/40 bg-emerald-950/60 px-3 py-2 text-emerald-200">
+                  {adminStatusMsg}
+                </div>
+              )}
+
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-white">
+                  Server Abuse Metrics & Rate Protection
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void loadOverviewFromServer()}
+                  className="flex items-center gap-1 rounded border border-white/15 bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:bg-slate-700"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  Refresh
+                </button>
+              </div>
+
+              {overview && (
+                <>
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                    <div className="rounded-lg border border-white/10 bg-[#0c121e] p-3">
+                      <div className="text-[11px] text-slate-400">API Requests</div>
+                      <div className="font-mono-num text-lg font-bold text-white">
+                        {overview.metrics.totalApiRequests}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-white/10 bg-[#0c121e] p-3">
+                      <div className="text-[11px] text-slate-400">Verified Matches</div>
+                      <div className="font-mono-num text-lg font-bold text-emerald-300">
+                        {overview.metrics.matchSubmissionsVerified}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-white/10 bg-[#0c121e] p-3">
+                      <div className="text-[11px] text-slate-400">Tamper Rejected</div>
+                      <div className="font-mono-num text-lg font-bold text-red-400">
+                        {overview.metrics.matchTamperRejected}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-white/10 bg-[#0c121e] p-3">
+                      <div className="text-[11px] text-slate-400">Auth Fails / 429</div>
+                      <div className="font-mono-num text-lg font-bold text-amber-300">
+                        {overview.metrics.authFailureCount} / {overview.metrics.rateLimitHits}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Security Alerts */}
+                  <div className="rounded-lg border border-white/10 bg-[#0c121e] p-3.5">
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="font-semibold text-white">
+                        Security & Tampering Alerts ({overview.alerts.length})
+                      </span>
+                      {overview.alerts.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => void handleClearAlerts()}
+                          className="rounded px-2 py-0.5 text-[11px] text-slate-400 hover:bg-white/10 hover:text-white"
+                        >
+                          Clear Alerts
+                        </button>
+                      )}
+                    </div>
+                    {overview.alerts.length === 0 ? (
+                      <div className="text-[11px] text-slate-500">
+                        No suspicious activity or abuse alerts logged.
+                      </div>
+                    ) : (
+                      <div className="max-h-48 space-y-1.5 overflow-y-auto">
+                        {overview.alerts.map((al) => (
+                          <div
+                            key={al.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded border border-white/8 bg-[#080d16] px-3 py-2"
+                          >
+                            <div>
+                              <span
+                                className={`mr-2 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                                  al.severity === 'critical'
+                                    ? 'bg-red-950 text-red-300'
+                                    : 'bg-amber-950 text-amber-300'
+                                }`}
+                              >
+                                {al.severity}
+                              </span>
+                              <span className="text-slate-200">{al.message}</span>
+                            </div>
+                            <div className="font-mono-num text-[10px] text-slate-400">
+                              {al.actor} · {al.category}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* AI Config Tuning */}
+                  <form
+                    onSubmit={handleSaveAiConfig}
+                    className="rounded-lg border border-white/10 bg-[#0c121e] p-3.5"
+                  >
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 font-semibold text-cyan-300">
+                        <Sliders className="h-3.5 w-3.5" />
+                        Server AI Profile Overrides
+                      </div>
+                      <div className="flex items-center gap-1">
+                        {DIFF_OPTIONS.map((d) => (
+                          <button
+                            key={d}
+                            type="button"
+                            onClick={() => setConfigDiff(d)}
+                            className={`rounded px-2 py-0.5 text-[11px] font-semibold capitalize ${
+                              configDiff === d
+                                ? 'bg-cyan-600 text-white'
+                                : 'bg-slate-800 text-slate-300'
+                            }`}
+                          >
+                            {d}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                      {(
+                        [
+                          ['thinkInterval', 'Think Interval (s)', 0.05, 0.6],
+                          ['baseBlock', 'Base Block', 0.05, 0.9],
+                          ['baseDodge', 'Base Dodge', 0.05, 0.85],
+                          ['baseCounter', 'Base Counter', 0.05, 0.95],
+                          ['aggressionBase', 'Aggression', 0.1, 0.95],
+                          ['adaptAuthority', 'Adapt Authority', 0.1, 1.0],
+                        ] as const
+                      ).map(([field, label, min, max]) => (
+                        <label key={field} className="block">
+                          <span className="text-[10px] text-slate-400">{label}</span>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min={min}
+                            max={max}
+                            value={configDraft[field]}
+                            onChange={(e) =>
+                              setConfigDraft((prev) => ({
+                                ...prev,
+                                [field]: Number(e.target.value),
+                              }))
+                            }
+                            className="font-mono-num mt-1 w-full rounded border border-white/15 bg-[#080d16] px-2 py-1 text-xs text-white"
+                          />
+                        </label>
+                      ))}
+                    </div>
+
+                    <div className="mt-3 flex justify-end">
+                      <button
+                        type="submit"
+                        className="rounded-md bg-cyan-600 px-3.5 py-1.5 text-[11px] font-bold text-white hover:bg-cyan-500"
+                      >
+                        Save {configDiff} Override
+                      </button>
+                    </div>
+                  </form>
+
+                  {/* Registered Players & Record Management */}
+                  <div className="rounded-lg border border-white/10 bg-[#0c121e] p-3.5">
+                    <div className="mb-2 font-semibold text-white">
+                      Registered Players ({overview.players.length})
+                    </div>
+                    {overview.players.length === 0 ? (
+                      <div className="text-[11px] text-slate-500">
+                        No registered players yet.
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-[11px]">
+                          <thead className="border-b border-white/10 text-slate-400">
+                            <tr>
+                              <th className="py-1.5 pr-2">ID</th>
+                              <th className="py-1.5 pr-2">Username</th>
+                              <th className="py-1.5 pr-2">Tier / XP</th>
+                              <th className="py-1.5 pr-2">Matches (W-L-D)</th>
+                              <th className="py-1.5 text-right">Action</th>
+                            </tr>
+                          </thead>
+                          <tbody className="font-mono-num divide-y divide-white/5">
+                            {overview.players.map((p) => (
+                              <tr key={p.playerId} className="text-slate-300">
+                                <td className="py-1.5 pr-2 text-slate-400">{p.playerId}</td>
+                                <td className="py-1.5 pr-2 font-sans font-semibold text-white">
+                                  {p.username}
+                                </td>
+                                <td className="py-1.5 pr-2">
+                                  {p.rankTier} ({p.xp} XP)
+                                </td>
+                                <td className="py-1.5 pr-2">
+                                  {p.matchesPlayed} ({p.wins}-{p.losses}-{p.draws})
+                                </td>
+                                <td className="py-1.5 text-right">
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleResetPlayer(p.playerId, p.username)}
+                                    className="rounded border border-red-500/35 bg-red-950/50 px-2 py-0.5 font-sans text-[10px] font-semibold text-red-300 hover:bg-red-900/60"
+                                  >
+                                    Reset Stats
+                                  </button>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
             </>
           )}
         </div>

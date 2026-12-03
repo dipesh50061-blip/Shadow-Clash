@@ -1,4 +1,5 @@
-import {
+import { CombatEventSystem } from './combatEvents.ts';
+import type {
   AdaptationBreakdown,
   AIDecisionLogEntry,
   AIProbabilitySnapshot,
@@ -6,10 +7,15 @@ import {
   AttackDistributionEntry,
   AttackKind,
   Difficulty,
-  MOVE_DATA,
   MoveType,
   RoundStrategySnapshot,
-} from './types';
+} from './types.ts';
+import {
+  ALL_ATTACK_TYPES,
+  computeBoundedPct,
+  CORE_ATTACK_TYPES,
+  MOVE_DATA,
+} from './types.ts';
 
 export type AIState =
   | 'approach'
@@ -142,11 +148,13 @@ export class AdaptiveFighterAI {
 
   // Measurable AI Defense & Counter Metrics (Attempted vs Actual Outcomes)
   private aiIncomingThreats = 0;
+  private lastThreatSignature = '';
   private aiBlocksPerformed = 0;
   private aiBlocksSucceeded = 0;
   private aiBlocksFailed = 0;
   private aiDodgesPerformed = 0;
   private aiDodgesSucceeded = 0;
+  private aiDodgesFailed = 0;
   private aiInterruptsPerformed = 0;
   private aiCounterOpportunities = 0;
   private aiCountersExecuted = 0;
@@ -213,11 +221,13 @@ export class AdaptiveFighterAI {
     this.attackIntervals = [];
 
     this.aiIncomingThreats = 0;
+    this.lastThreatSignature = '';
     this.aiBlocksPerformed = 0;
     this.aiBlocksSucceeded = 0;
     this.aiBlocksFailed = 0;
     this.aiDodgesPerformed = 0;
     this.aiDodgesSucceeded = 0;
+    this.aiDodgesFailed = 0;
     this.aiInterruptsPerformed = 0;
     this.aiCounterOpportunities = 0;
     this.aiCountersExecuted = 0;
@@ -285,7 +295,7 @@ export class AdaptiveFighterAI {
    * Resolves the most recent pending AI decision matching the given category
    * using real combat collision/outcome events.
    */
-  public resolveDecisionOutcome(category: AIDecisionCategory, succeeded: boolean) {
+  public resolveDecisionOutcome(category: AIDecisionCategory, succeeded: boolean): boolean {
     for (let i = 0; i < this.recentDecisions.length; i++) {
       const entry = this.recentDecisions[i];
       if (
@@ -295,9 +305,10 @@ export class AdaptiveFighterAI {
         entry.outcome = succeeded ? 'success' : 'failed';
         if (succeeded) this.decisionSuccessCount++;
         else this.decisionFailureCount++;
-        return;
+        return true;
       }
     }
+    return false;
   }
 
   /**
@@ -325,6 +336,7 @@ export class AdaptiveFighterAI {
       this.resolveDecisionOutcome('block', succeeded);
     } else if (type === 'dodge') {
       if (succeeded) this.aiDodgesSucceeded++;
+      else this.aiDodgesFailed++;
       this.resolveDecisionOutcome('dodge', succeeded);
     } else if (type === 'guard_broken') {
       this.aiBlocksFailed++;
@@ -337,7 +349,7 @@ export class AdaptiveFighterAI {
    */
   recordCounterOutcome(landed: boolean) {
     if (landed) {
-      this.aiCountersLanded++;
+      this.aiCountersLanded = Math.min(this.aiCountersExecuted, this.aiCountersLanded + 1);
     }
     this.resolveDecisionOutcome('counter', landed);
   }
@@ -792,7 +804,11 @@ export class AdaptiveFighterAI {
       ctx.distance < 2.9 &&
       this.thinkTimer <= profile.thinkInterval * 0.65
     ) {
-      this.aiIncomingThreats++;
+      const threatSig = `${ctx.round}:${this.totalPlayerAttacks}:${ctx.playerMove}`;
+      if (threatSig !== this.lastThreatSignature) {
+        this.lastThreatSignature = threatSig;
+        this.aiIncomingThreats++;
+      }
       const playerAtk = ctx.playerMove as AttackKind;
       const isLight = playerAtk === 'light_punch' || playerAtk === 'light_punch_2';
       const isHeavy =
@@ -1227,7 +1243,10 @@ export class AdaptiveFighterAI {
     return this.aiInterruptsPerformed;
   }
 
-  public getMostCommonPlayerAttackLabel(): string {
+  public getMostCommonPlayerAttackLabel(eventSystem?: CombatEventSystem): string {
+    if (eventSystem) {
+      return eventSystem.computeAttackDistribution('hero').mostCommonLabel;
+    }
     if (this.totalPlayerAttacks === 0) return 'None';
     let topKind: AttackKind | null = null;
     let topCount = 0;
@@ -1238,7 +1257,7 @@ export class AdaptiveFighterAI {
       }
     }
     if (!topKind) return 'None';
-    const pct = Math.round((topCount / this.totalPlayerAttacks) * 100);
+    const pct = Math.min(100, Math.round((topCount / this.totalPlayerAttacks) * 100));
     return `${MOVE_DATA[topKind].label} (${pct}%)`;
   }
 
@@ -1250,29 +1269,121 @@ export class AdaptiveFighterAI {
       .join(' → ');
   }
 
-  public getTelemetry(round: number): AITestingTelemetry {
+  private buildFallbackDistribution(): AttackDistributionEntry[] {
+    const total = this.totalPlayerAttacks;
+    const dist: AttackDistributionEntry[] = [];
+    for (const k of ALL_ATTACK_TYPES) {
+      const count = this.totalAttackKindCounts.get(k) ?? 0;
+      if (CORE_ATTACK_TYPES.includes(k) || count > 0) {
+        dist.push({
+          attackType: k,
+          label: MOVE_DATA[k].label,
+          count,
+          pct: total > 0 ? Math.min(100, Math.round((count / total) * 100)) : 0,
+        });
+      }
+    }
+    dist.sort((a, b) => b.count - a.count);
+    return dist;
+  }
+
+  public getTelemetry(round: number, eventSystem?: CombatEventSystem): AITestingTelemetry {
     const stats = this.getPatternStats();
     const meta = this.computeAdaptationMetrics(stats, round);
     const pred = this.computePrediction(stats);
-    const totalDist = Math.max(1, stats.sampleSize);
     const profile = AI_DIFFICULTY_PROFILES[this.lastDifficulty];
-
-    const attackDistribution: AttackDistributionEntry[] = [
-      { category: 'Light', count: stats.lightCount, pct: Math.round((stats.lightCount / totalDist) * 100) },
-      { category: 'Heavy', count: stats.heavyCount, pct: Math.round((stats.heavyCount / totalDist) * 100) },
-      { category: 'Low Kick', count: stats.lowKickCount, pct: Math.round((stats.lowKickCount / totalDist) * 100) },
-      { category: 'Grab', count: stats.grabCount, pct: Math.round((stats.grabCount / totalDist) * 100) },
-      { category: 'Special', count: stats.specialCount, pct: Math.round((stats.specialCount / totalDist) * 100) },
-    ];
-
-    const threats = Math.max(1, this.aiIncomingThreats);
     const roundStrategies = Array.from(this.roundSnapshots.values()).sort((a, b) => a.round - b.round);
+
     const resolvedDecisions = this.decisionSuccessCount + this.decisionFailureCount;
-    const combinedDefenseDenom = this.aiBlocksSucceeded + this.aiBlocksFailed + this.aiDodgesPerformed;
-    const aiDefenseCombinedPct =
-      combinedDefenseDenom > 0
-        ? Math.round(((this.aiBlocksSucceeded + this.aiDodgesSucceeded) / combinedDefenseDenom) * 100)
-        : 0;
+
+    if (eventSystem) {
+      const heroStats = eventSystem.computeFighterStats('hero');
+      const rivalStats = eventSystem.computeFighterStats('rival');
+      const distInfo = eventSystem.computeAttackDistribution('hero');
+
+      const incomingThreats = Math.max(
+        this.aiIncomingThreats,
+        rivalStats.blockAttempts + rivalStats.dodgeAttempts
+      );
+      const blocksAttempted = rivalStats.blockAttempts;
+      const dodgesAttempted = rivalStats.dodgeAttempts;
+      const counterAttempts = rivalStats.counterAttempts;
+      const countersLanded = Math.min(counterAttempts, rivalStats.countersLanded);
+
+      const combinedDefenseSuccess = rivalStats.blocksSuccess + rivalStats.successfulDodges;
+      const combinedDefenseAttempts = rivalStats.blockAttempts + rivalStats.dodgeAttempts;
+
+      return {
+        adaptationLevel: meta.level,
+        adaptationPhaseLabel: meta.phaseLabel,
+        adaptationBreakdown: meta.breakdown,
+
+        detectedPatternLabel: meta.patternLabel,
+        mostCommonPlayerAttack: distInfo.mostCommonLabel,
+        strategyEvolutionSummary: this.getStrategyEvolutionSummary(),
+        topSequenceLabel: stats.topSequenceLabel,
+        sequenceRepeatCount: stats.sequenceRepeatCount,
+        preferredDistance: Number(stats.preferredDistance.toFixed(2)),
+        avgAttackInterval: Number(stats.avgAttackInterval.toFixed(2)),
+        playerBlockRatePct: Math.round(stats.playerBlockRate * 100),
+        playerDodgeCount: heroStats.dodgeAttempts,
+        playerSuccessRatePct: heroStats.accuracyPct,
+        successfulPlayerAttacks: heroStats.hitsLanded,
+        totalPlayerAttacks: heroStats.attacksAttempted,
+        attackDistribution: distInfo.distribution,
+
+        predictedNextAttackLabel: pred.predictedNextAttackLabel,
+        predictedNextConfidencePct: pred.predictedNextConfidencePct,
+        predictedIntentLabel: pred.predictedIntentLabel,
+
+        beforeAfter: {
+          baselineBlockProbPct: Math.round(profile.baseBlock * 100),
+          currentBlockProbPct: Math.round(this.lastEffectiveBlockProb * 100),
+          baselineDodgeProbPct: Math.round(profile.baseDodge * 100),
+          currentDodgeProbPct: Math.round(this.lastEffectiveDodgeProb * 100),
+          baselineCounterProbPct: Math.round(profile.baseCounter * 100),
+          currentCounterProbPct: Math.round(this.lastEffectiveCounterProb * 100),
+        },
+        roundStrategies,
+
+        aiIncomingThreats: incomingThreats,
+        aiBlocksPerformed: blocksAttempted,
+        aiBlocksSucceeded: rivalStats.blocksSuccess,
+        aiBlocksFailed: rivalStats.blockFailed,
+        aiBlockAttemptPct: computeBoundedPct(blocksAttempted, incomingThreats),
+        aiBlockSuccessPct: rivalStats.blockSuccessPct,
+
+        aiDodgesPerformed: dodgesAttempted,
+        aiDodgesSucceeded: rivalStats.successfulDodges,
+        aiDodgesFailed: rivalStats.failedDodges,
+        aiDodgeAttemptPct: computeBoundedPct(dodgesAttempted, incomingThreats),
+        aiDodgeSuccessPct: rivalStats.dodgeSuccessPct,
+
+        aiCountersExecuted: counterAttempts,
+        aiCountersLanded: countersLanded,
+        aiCounterAttemptPct: computeBoundedPct(
+          counterAttempts,
+          Math.max(this.aiCounterOpportunities, counterAttempts)
+        ),
+        aiCounterSuccessPct: rivalStats.counterSuccessPct,
+
+        aiDefenseCombinedPct: computeBoundedPct(combinedDefenseSuccess, combinedDefenseAttempts),
+        decisionSuccessCount: this.decisionSuccessCount,
+        decisionFailureCount: this.decisionFailureCount,
+        decisionSuccessRatePct: computeBoundedPct(this.decisionSuccessCount, resolvedDecisions),
+        recentDecisions: this.recentDecisions.map((d) => ({
+          ...d,
+          prevProbs: { ...d.prevProbs },
+          newProbs: { ...d.newProbs },
+        })),
+      };
+    }
+
+    // Fallback when invoked standalone without CombatEventSystem
+    const blockAttempts = this.aiBlocksSucceeded + this.aiBlocksFailed;
+    const dodgeAttempts = this.aiDodgesSucceeded + this.aiDodgesFailed;
+    const boundedCountersLanded = Math.min(this.aiCountersExecuted, this.aiCountersLanded);
+    const combinedDefenseDenom = blockAttempts + dodgeAttempts;
 
     return {
       adaptationLevel: meta.level,
@@ -1288,10 +1399,10 @@ export class AdaptiveFighterAI {
       avgAttackInterval: Number(stats.avgAttackInterval.toFixed(2)),
       playerBlockRatePct: Math.round(stats.playerBlockRate * 100),
       playerDodgeCount: this.playerDodgeCount,
-      playerSuccessRatePct: Math.round(stats.playerSuccessRate * 100),
+      playerSuccessRatePct: computeBoundedPct(this.successfulPlayerAttacks, this.totalPlayerAttacks),
       successfulPlayerAttacks: this.successfulPlayerAttacks,
       totalPlayerAttacks: this.totalPlayerAttacks,
-      attackDistribution,
+      attackDistribution: this.buildFallbackDistribution(),
 
       predictedNextAttackLabel: pred.predictedNextAttackLabel,
       predictedNextConfidencePct: pred.predictedNextConfidencePct,
@@ -1308,49 +1419,39 @@ export class AdaptiveFighterAI {
       roundStrategies,
 
       aiIncomingThreats: this.aiIncomingThreats,
-      aiBlocksPerformed: this.aiBlocksPerformed,
+      aiBlocksPerformed: blockAttempts,
       aiBlocksSucceeded: this.aiBlocksSucceeded,
       aiBlocksFailed: this.aiBlocksFailed,
-      aiBlockAttemptPct:
-        this.aiIncomingThreats > 0
-          ? Math.round((this.aiBlocksPerformed / threats) * 100)
-          : 0,
-      aiBlockSuccessPct:
-        this.aiBlocksSucceeded + this.aiBlocksFailed > 0
-          ? Math.round(
-              (this.aiBlocksSucceeded / (this.aiBlocksSucceeded + this.aiBlocksFailed)) * 100
-            )
-          : 0,
+      aiBlockAttemptPct: computeBoundedPct(
+        this.aiBlocksPerformed,
+        Math.max(this.aiIncomingThreats, this.aiBlocksPerformed)
+      ),
+      aiBlockSuccessPct: computeBoundedPct(this.aiBlocksSucceeded, blockAttempts),
 
-      aiDodgesPerformed: this.aiDodgesPerformed,
+      aiDodgesPerformed: dodgeAttempts,
       aiDodgesSucceeded: this.aiDodgesSucceeded,
-      aiDodgeAttemptPct:
-        this.aiIncomingThreats > 0
-          ? Math.round((this.aiDodgesPerformed / threats) * 100)
-          : 0,
-      aiDodgeSuccessPct:
-        this.aiDodgesPerformed > 0
-          ? Math.round((this.aiDodgesSucceeded / Math.max(1, this.aiDodgesPerformed)) * 100)
-          : 0,
+      aiDodgesFailed: this.aiDodgesFailed,
+      aiDodgeAttemptPct: computeBoundedPct(
+        this.aiDodgesPerformed,
+        Math.max(this.aiIncomingThreats, this.aiDodgesPerformed)
+      ),
+      aiDodgeSuccessPct: computeBoundedPct(this.aiDodgesSucceeded, dodgeAttempts),
 
       aiCountersExecuted: this.aiCountersExecuted,
-      aiCountersLanded: this.aiCountersLanded,
-      aiCounterAttemptPct:
-        this.aiCounterOpportunities > 0
-          ? Math.round((this.aiCountersExecuted / this.aiCounterOpportunities) * 100)
-          : 0,
-      aiCounterSuccessPct:
-        this.aiCountersExecuted > 0
-          ? Math.round((this.aiCountersLanded / this.aiCountersExecuted) * 100)
-          : 0,
+      aiCountersLanded: boundedCountersLanded,
+      aiCounterAttemptPct: computeBoundedPct(
+        this.aiCountersExecuted,
+        Math.max(this.aiCounterOpportunities, this.aiCountersExecuted)
+      ),
+      aiCounterSuccessPct: computeBoundedPct(boundedCountersLanded, this.aiCountersExecuted),
 
-      aiDefenseCombinedPct,
+      aiDefenseCombinedPct: computeBoundedPct(
+        this.aiBlocksSucceeded + this.aiDodgesSucceeded,
+        combinedDefenseDenom
+      ),
       decisionSuccessCount: this.decisionSuccessCount,
       decisionFailureCount: this.decisionFailureCount,
-      decisionSuccessRatePct:
-        resolvedDecisions > 0
-          ? Math.round((this.decisionSuccessCount / resolvedDecisions) * 100)
-          : 0,
+      decisionSuccessRatePct: computeBoundedPct(this.decisionSuccessCount, resolvedDecisions),
       recentDecisions: this.recentDecisions.map((d) => ({
         ...d,
         prevProbs: { ...d.prevProbs },

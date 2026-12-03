@@ -1,12 +1,33 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AIIntelligenceReportModal } from './components/AIIntelligenceReportModal';
+import { AccountModalTab, AuthAccountModal } from './components/AuthAccountModal';
 import { DeveloperConsole } from './components/DeveloperConsole';
 import { GameHUD } from './components/GameHUD';
-import { GameMenus } from './components/GameMenus';
-import { ShadowClashEngine } from './game/engine';
-import { AttackKind, Difficulty, GameHudSnapshot } from './game/types';
+import { GameMenus, MatchVerificationUiState } from './components/GameMenus';
+import { MatchCompletionPayload, ShadowClashEngine } from './game/engine';
+import {
+  AttackKind,
+  CORE_ATTACK_TYPES,
+  Difficulty,
+  GameHudSnapshot,
+  MatchComparisonRecord,
+  MOVE_DATA,
+} from './game/types';
+import {
+  AuthUser,
+  clearAuthToken,
+  fetchPlayerMatches,
+  fetchPlayerProfile,
+  logoutSession,
+  setOnUnauthorizedHandler,
+  startServerMatch,
+  submitServerMatch,
+  VerifiedMatchRecord,
+  VerifiedPlayerProfile,
+} from './services/apiClient';
 
 const INITIAL_HUD: GameHudSnapshot = {
+  matchId: 'SC-0001',
   phase: 'menu',
   difficulty: 'medium',
   round: 1,
@@ -25,6 +46,7 @@ const INITIAL_HUD: GameHudSnapshot = {
     meter: 25,
     specialCooldown: 0,
     comboCount: 0,
+    comboDamage: 0,
     lastMoveLabel: '',
     isBlocking: false,
     canCounter: false,
@@ -38,6 +60,7 @@ const INITIAL_HUD: GameHudSnapshot = {
     meter: 25,
     specialCooldown: 0,
     comboCount: 0,
+    comboDamage: 0,
     lastMoveLabel: '',
     isBlocking: false,
     canCounter: false,
@@ -64,16 +87,15 @@ const INITIAL_HUD: GameHudSnapshot = {
     avgAttackInterval: 1.25,
     playerBlockRatePct: 0,
     playerDodgeCount: 0,
-    playerSuccessRatePct: 0,
+    playerSuccessRatePct: null,
     successfulPlayerAttacks: 0,
     totalPlayerAttacks: 0,
-    attackDistribution: [
-      { category: 'Light', count: 0, pct: 0 },
-      { category: 'Heavy', count: 0, pct: 0 },
-      { category: 'Low Kick', count: 0, pct: 0 },
-      { category: 'Grab', count: 0, pct: 0 },
-      { category: 'Special', count: 0, pct: 0 },
-    ],
+    attackDistribution: CORE_ATTACK_TYPES.map((k) => ({
+      attackType: k,
+      label: MOVE_DATA[k].label,
+      count: 0,
+      pct: 0,
+    })),
     predictedNextAttackLabel: 'Insufficient data',
     predictedNextConfidencePct: 0,
     predictedIntentLabel: 'Observing opening stance',
@@ -90,46 +112,93 @@ const INITIAL_HUD: GameHudSnapshot = {
     aiBlocksPerformed: 0,
     aiBlocksSucceeded: 0,
     aiBlocksFailed: 0,
-    aiBlockAttemptPct: 0,
-    aiBlockSuccessPct: 0,
+    aiBlockAttemptPct: null,
+    aiBlockSuccessPct: null,
     aiDodgesPerformed: 0,
     aiDodgesSucceeded: 0,
-    aiDodgeAttemptPct: 0,
-    aiDodgeSuccessPct: 0,
+    aiDodgesFailed: 0,
+    aiDodgeAttemptPct: null,
+    aiDodgeSuccessPct: null,
     aiCountersExecuted: 0,
     aiCountersLanded: 0,
-    aiCounterAttemptPct: 0,
-    aiCounterSuccessPct: 0,
-    aiDefenseCombinedPct: 0,
+    aiCounterAttemptPct: null,
+    aiCounterSuccessPct: null,
+    aiDefenseCombinedPct: null,
     decisionSuccessCount: 0,
     decisionFailureCount: 0,
-    decisionSuccessRatePct: 0,
+    decisionSuccessRatePct: null,
     recentDecisions: [],
   },
   matchHistory: [],
   combatEvents: [],
+  combos: [],
+  roundSummaries: [],
+  validation: {
+    passed: true,
+    checks: [],
+  },
   stats: {
     attacksAttempted: 0,
     hitsLanded: 0,
     blockedByOpponent: 0,
     missedAttacks: 0,
     damageDealt: 0,
+    currentCombo: 0,
+    currentComboDamage: 0,
     maxCombo: 0,
     totalCombos: 0,
+    bestComboDamage: 0,
     perfectBlocks: 0,
     normalBlocks: 0,
     blocksSuccess: 0,
+    blockFailed: 0,
+    blockAttempts: 0,
     successfulDodges: 0,
     failedDodges: 0,
+    dodgeAttempts: 0,
+    counterAttempts: 0,
     countersLanded: 0,
     grabsLanded: 0,
     punishesLanded: 0,
     specialAttacks: 0,
     finishingMoves: 0,
-    accuracyPct: 0,
+    accuracyPct: null,
+    blockSuccessPct: null,
+    dodgeSuccessPct: null,
+    counterSuccessPct: null,
   },
   muted: false,
 };
+
+function mapVerifiedRecordToHistory(
+  rec: VerifiedMatchRecord,
+  indexFromTop: number,
+  total: number
+): MatchComparisonRecord {
+  return {
+    matchId: rec.matchId,
+    matchNumber: total - indexFromTop,
+    timestamp: rec.timestamp,
+    difficulty: rec.difficulty,
+    winner: rec.winner,
+    score: rec.score,
+    adaptationLevel: rec.adaptationLevel,
+    playerAccuracyPct: rec.playerAccuracyPct,
+    playerSuccessRatePct: rec.playerAccuracyPct,
+    aiDefensePct: rec.aiDefensePct,
+    aiBlockSuccessPct: rec.aiBlockSuccessPct,
+    aiDodgeSuccessPct: rec.aiDodgeSuccessPct,
+    aiCounterSuccessPct: rec.aiCounterSuccessPct,
+    mostCommonPlayerAttack: rec.mostCommonPlayerAttack,
+    strategyChangesSummary: rec.strategyChangesSummary,
+    damageDealt: rec.damageDealt,
+    maxCombo: rec.maxCombo,
+    hitsLanded: rec.hitsLanded,
+    attacksAttempted: rec.attacksAttempted,
+    validationPassed: rec.validationPassed,
+    roundSummaries: rec.roundSummaries,
+  };
+}
 
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
@@ -138,15 +207,106 @@ export default function App() {
   const [webglError, setWebglError] = useState<string | null>(null);
   const [showAiReport, setShowAiReport] = useState(false);
   const [showDevConsole, setShowDevConsole] = useState(false);
+  const [accountModalTab, setAccountModalTab] = useState<AccountModalTab | null>(null);
+
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [playerProfile, setPlayerProfile] = useState<VerifiedPlayerProfile | null>(null);
+  const [matchVerification, setMatchVerification] = useState<MatchVerificationUiState>({
+    status: 'idle',
+  });
+
+  const authUserRef = useRef<AuthUser | null>(null);
+  authUserRef.current = authUser;
+  const pendingMatchTokenRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    setOnUnauthorizedHandler(() => {
+      setAuthUser(null);
+      setPlayerProfile(null);
+      setShowDevConsole(false);
+      pendingMatchTokenRef.current = null;
+    });
+    return () => setOnUnauthorizedHandler(null);
+  }, []);
+
+  useEffect(() => {
+    const anyModalOpen = showAiReport || showDevConsole || accountModalTab !== null;
+    engineRef.current?.setInputSuspended(anyModalOpen);
+  }, [showAiReport, showDevConsole, accountModalTab]);
+
+  const handleEngineMatchStarted = useCallback((difficulty: Difficulty) => {
+    pendingMatchTokenRef.current = null;
+    if (authUserRef.current?.role === 'player') {
+      setMatchVerification({ status: 'idle' });
+      void startServerMatch(difficulty).then((res) => {
+        if (res.ok && res.data) {
+          pendingMatchTokenRef.current = res.data.matchToken;
+        }
+      });
+    } else {
+      setMatchVerification({ status: 'practice' });
+    }
+  }, []);
+
+  const handleEngineMatchCompleted = useCallback((payload: MatchCompletionPayload) => {
+    const user = authUserRef.current;
+    const token = pendingMatchTokenRef.current;
+    pendingMatchTokenRef.current = null;
+
+    if (!user || user.role !== 'player' || !token) {
+      setMatchVerification({ status: 'practice' });
+      return;
+    }
+
+    setMatchVerification({ status: 'verifying' });
+    void submitServerMatch({
+      matchToken: token,
+      events: payload.events,
+      adaptationLevel: payload.adaptationLevel,
+      aiDefensePct: payload.aiDefensePct,
+      aiBlockSuccessPct: payload.aiBlockSuccessPct,
+      aiDodgeSuccessPct: payload.aiDodgeSuccessPct,
+      aiCounterSuccessPct: payload.aiCounterSuccessPct,
+      strategyChangesSummary: payload.strategyChangesSummary,
+    }).then((res) => {
+      if (!res.ok || !res.data) {
+        setMatchVerification({
+          status: 'rejected',
+          message: res.error ?? 'Match verification failed.',
+        });
+        return;
+      }
+
+      setPlayerProfile(res.data.profile);
+      setMatchVerification({
+        status: 'verified',
+        xpEarned: res.data.record.xpEarned,
+      });
+
+      const verifiedEntry = mapVerifiedRecordToHistory(
+        res.data.record,
+        0,
+        res.data.profile.matchesPlayed
+      );
+      engineRef.current?.replaceMatchHistoryEntry(payload.localMatchId, verifiedEntry);
+    });
+  }, []);
 
   useEffect(() => {
     const container = canvasMountRef.current;
     if (!container) return;
 
     try {
-      const engine = new ShadowClashEngine(container, (snapshot) => {
-        setHud(snapshot);
-      });
+      const engine = new ShadowClashEngine(
+        container,
+        (snapshot) => {
+          setHud(snapshot);
+        },
+        {
+          onMatchStarted: handleEngineMatchStarted,
+          onMatchCompleted: handleEngineMatchCompleted,
+        }
+      );
       engineRef.current = engine;
       return () => {
         engine.dispose();
@@ -158,18 +318,55 @@ export default function App() {
       );
       return undefined;
     }
-  }, []);
+  }, [handleEngineMatchStarted, handleEngineMatchCompleted]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.code === 'F9') {
         e.preventDefault();
         setShowAiReport(false);
-        setShowDevConsole((prev) => !prev);
+        if (authUserRef.current?.role === 'admin') {
+          setAccountModalTab(null);
+          setShowDevConsole((prev) => !prev);
+        } else {
+          setShowDevConsole(false);
+          setAccountModalTab('admin');
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const handleAuthSuccess = useCallback(async (user: AuthUser) => {
+    setAuthUser(user);
+    if (user.role === 'player') {
+      const [profRes, matchesRes] = await Promise.all([
+        fetchPlayerProfile(),
+        fetchPlayerMatches(),
+      ]);
+      if (profRes.ok && profRes.data) {
+        setPlayerProfile(profRes.data.profile);
+      }
+      if (matchesRes.ok && matchesRes.data) {
+        const list = matchesRes.data.matches;
+        engineRef.current?.setMatchHistory(
+          list.map((m, idx) => mapVerifiedRecordToHistory(m, idx, list.length))
+        );
+      }
+    } else {
+      setPlayerProfile(null);
+    }
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    await logoutSession();
+    clearAuthToken();
+    setAuthUser(null);
+    setPlayerProfile(null);
+    setShowDevConsole(false);
+    pendingMatchTokenRef.current = null;
+    engineRef.current?.setMatchHistory([]);
   }, []);
 
   const handleSelectDifficulty = useCallback((d: Difficulty) => {
@@ -214,12 +411,25 @@ export default function App() {
 
   const handleToggleAiReport = useCallback(() => {
     setShowDevConsole(false);
+    setAccountModalTab(null);
     setShowAiReport((prev) => !prev);
   }, []);
 
   const handleOpenDevConsole = useCallback(() => {
     setShowAiReport(false);
-    setShowDevConsole(true);
+    if (authUserRef.current?.role === 'admin') {
+      setAccountModalTab(null);
+      setShowDevConsole(true);
+    } else {
+      setShowDevConsole(false);
+      setAccountModalTab('admin');
+    }
+  }, []);
+
+  const handleOpenAccountModal = useCallback((tab: AccountModalTab = 'account') => {
+    setShowAiReport(false);
+    setShowDevConsole(false);
+    setAccountModalTab(tab);
   }, []);
 
   const handleClearMatchHistory = useCallback(() => {
@@ -259,6 +469,9 @@ export default function App() {
 
       <GameMenus
         hud={hud}
+        authUser={authUser}
+        playerProfile={playerProfile}
+        matchVerification={matchVerification}
         onSelectDifficulty={handleSelectDifficulty}
         onStartMatch={handleStartMatch}
         onResume={handleResume}
@@ -267,9 +480,11 @@ export default function App() {
         onToggleMute={handleToggleMute}
         onOpenAiReport={() => {
           setShowDevConsole(false);
+          setAccountModalTab(null);
           setShowAiReport(true);
         }}
         onOpenDeveloperConsole={handleOpenDevConsole}
+        onOpenAccountModal={handleOpenAccountModal}
       />
 
       {showAiReport && (
@@ -280,7 +495,22 @@ export default function App() {
         />
       )}
 
-      {showDevConsole && (
+      {accountModalTab !== null && (
+        <AuthAccountModal
+          initialTab={accountModalTab}
+          authUser={authUser}
+          playerProfile={playerProfile}
+          onClose={() => setAccountModalTab(null)}
+          onAuthSuccess={(u) => void handleAuthSuccess(u)}
+          onLogout={() => void handleLogout()}
+          onOpenAdminConsole={() => {
+            setAccountModalTab(null);
+            setShowDevConsole(true);
+          }}
+        />
+      )}
+
+      {showDevConsole && authUser?.role === 'admin' && (
         <DeveloperConsole
           hud={hud}
           onClose={() => setShowDevConsole(false)}
